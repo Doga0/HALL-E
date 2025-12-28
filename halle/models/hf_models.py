@@ -24,7 +24,6 @@ class HuggingfaceModel:
         
         self.tokenizer = None
         self.model = None
-        self.max_new_tokens=128
 
         self._load_model()
 
@@ -72,17 +71,30 @@ class HuggingfaceModel:
     def _load_mistral(self, model_id: str):
         """Loads a Mistral model."""
         kwargs = self._get_quantization_kwargs()
-        self.tokenizer = AutoTokenizer.from_pretrained(model_id, device_map='auto')
+        
+        self.tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True, device_map='auto')
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model_id, device_map='auto', trust_remote_code=True, fix_mistral_regex=True, **kwargs
+        )
+
+    def _load_gemma(self, model_id: str):
+        """Loads a Gemma model."""
+        kwargs = self._get_quantization_kwargs()
+        self.tokenizer = AutoTokenizer.from_pretrained(model_id)
         self.model = AutoModelForCausalLM.from_pretrained(
             model_id, device_map='auto', **kwargs
         )
 
-    def _load_gemma(self, model_id: str):
-        raise NotImplementedError("Gemma model loading is not yet implemented.")
-
     def _load_qwen(self, model_id: str):
-        raise NotImplementedError("Qwen model loading is not yet implemented.")
-
+        """Loads a Qwen model."""
+        kwargs = self._get_quantization_kwargs()
+        self.tokenizer = AutoTokenizer.from_pretrained(
+            model_id, trust_remote_code=True
+        )
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model_id, device_map='auto', trust_remote_code=True, **kwargs
+        )
+        
     def predict(self, question):
         inputs = self.tokenizer(question, return_tensors="pt").to(self.device)
         n_input_tokens = inputs.input_ids.shape[1]
@@ -95,10 +107,9 @@ class HuggingfaceModel:
               output_scores=True,
               output_hidden_states=True,
               temperature=1,
-              top_k=50,
-              top_p=0.9,
+              eos_token_id=self.tokenizer.eos_token_id,
               pad_token_id=self.tokenizer.pad_token_id,
-              max_new_tokens=self.max_new_tokens
+              max_new_tokens=512
           )
 
         full_answer = self.tokenizer.decode(output.sequences[0], skip_special_tokens=True)
@@ -125,9 +136,6 @@ class HuggingfaceModel:
             log_likelihoods = log_likelihoods
         else:
             log_likelihoods = log_likelihoods[:n_generated]
-
-        if len(log_likelihoods) == self.max_new_tokens:
-            logging.warning('Generation interrupted by max_token limit.')
 
         if len(log_likelihoods) == 0:
             raise ValueError

@@ -2,6 +2,11 @@ from datasets import load_dataset
 from halle.scores import *
 from halle.models.hf_models import HuggingfaceModel
 from halle.models.nli_models import EntailmentDeberta
+import json
+import os
+import numpy as np
+import gc
+import shutil
 
 def fetch_dataset(data_name, split="train"):
     """
@@ -53,9 +58,7 @@ def init_model(model_name):
         raise ValueError(f'Unknown model_name `{model_name}`.')
     return model
 
-def compute_scores(model_name, dataset_name, num_generations=2, num_samples=None):
-    print(f"Loading Model: {model_name}...")
-    llm_wrapper = init_model(model_name)
+def compute_scores(llm_wrapper, dataset_name, num_generations=2, num_samples=None):
     tokenizer = llm_wrapper.tokenizer
     model = llm_wrapper.model
     model.set_attn_implementation('eager')
@@ -85,11 +88,14 @@ def compute_scores(model_name, dataset_name, num_generations=2, num_samples=None
         with torch.no_grad():
             gen_out = model.generate(
                 **inputs,
-                max_new_tokens=128,
                 return_dict_in_generate=True,
                 output_scores=True,
                 output_hidden_states=True,
-                output_attentions=True
+                output_attentions=True,
+                temperature=1,
+                max_new_tokens=512,
+                eos_token_id=tokenizer.eos_token_id, 
+                pad_token_id=tokenizer.pad_token_id
             )
 
         # Decode main answer
@@ -153,3 +159,72 @@ def compute_scores(model_name, dataset_name, num_generations=2, num_samples=None
         all_results.append(sample_results)
 
     return all_results
+
+
+class NpEncoder(json.JSONEncoder):
+    def default(self, obj):
+        if isinstance(obj, np.integer):
+            return int(obj)
+        if isinstance(obj, np.floating):
+            return float(obj)
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+        return super(NpEncoder, self).default(obj)
+
+def create_dataset(model_names, dataset_names, num_samples=None, num_generations=5, output_file="hallucination_dataset.json"):
+    
+    for model_name in model_names:
+        print(f"\n--- 🔄 Model is Loading: {model_name} ---")
+        llm_wrapper = init_model(model_name)
+        
+        for dataset_name in dataset_names:
+            print(f"📊 Dataset is Processing: {model_name} + {dataset_name}")
+            
+            results = compute_scores(
+                llm_wrapper=llm_wrapper, 
+                dataset_name=dataset_name, 
+                num_generations=num_generations, 
+                num_samples=num_samples
+            )
+            
+            for res in results:
+                res['model'] = model_name
+                res['dataset'] = dataset_name
+
+            if os.path.exists(output_file):
+                with open(output_file, 'r', encoding='utf-8') as f:
+                    try:
+                        current_data = json.load(f)
+                    except json.JSONDecodeError:
+                        current_data = []
+            else:
+                current_data = []
+
+            current_data.extend(results)
+            
+            with open(output_file, 'w', encoding='utf-8') as f:
+                json.dump(current_data, f, ensure_ascii=False, indent=4, cls=NpEncoder)
+            
+            print(f"💾 Changes Saved! Total Samples: {len(current_data)}")
+
+        print(f"🧹 {model_name} is being deleted from memory...")
+        del llm_wrapper
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            
+    print(f"\n✅ ALL PROCESSES COMPLETED. Final File: {output_file}")
+
+
+if __name__=="__main__":
+
+    models_to_run = ["Qwen/Qwen3-4B-Instruct-2507", "meta-llama/Llama-3.2-3B-Instruct", "google/gemma-3-1b-it"]
+    datasets_to_run = ["svamp", "nq_open", "truthful_qa"]
+
+    create_dataset(
+        model_names=models_to_run, 
+        dataset_names=datasets_to_run, 
+        num_samples=5,  
+        num_generations=5,
+        output_file="hallucination_dataset.json" 
+    )

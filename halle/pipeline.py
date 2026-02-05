@@ -179,49 +179,30 @@ def compute_scores(llm_wrapper, dataset_name, num_generations=2, num_samples=Non
             line = json.dumps(sample_results, cls=NpEncoder, ensure_ascii=False)
             f.write(line + "\n")
 
-def create_dataset(model_names, dataset_names, num_samples=None, num_generations=5, output_file="hallucination_dataset.json"):
+def create_dataset(model_names, dataset_names, num_samples=None, num_generations=5, save_file="hallucination_dataset.json"):
     
     for model_name in model_names:
         print(f"\n--- 🔄 Model is Loading: {model_name} ---")
         llm_wrapper = init_model(model_name)
-        
+
         for dataset_name in dataset_names:
             print(f"📊 Dataset is Processing: {model_name} + {dataset_name}")
-            
-            results = compute_scores(
-                llm_wrapper=llm_wrapper, 
-                dataset_name=dataset_name, 
-                num_generations=num_generations, 
-                num_samples=num_samples
+
+            compute_scores(
+                llm_wrapper=llm_wrapper,
+                dataset_name=dataset_name,
+                num_generations=num_generations,
+                num_samples=num_samples,
+                save_file=save_file
             )
-            
-            for res in results:
-                res['model'] = model_name
-                res['dataset'] = dataset_name
-
-            if os.path.exists(output_file):
-                with open(output_file, 'r', encoding='utf-8') as f:
-                    try:
-                        current_data = json.load(f)
-                    except json.JSONDecodeError:
-                        current_data = []
-            else:
-                current_data = []
-
-            current_data.extend(results)
-            
-            with open(output_file, 'w', encoding='utf-8') as f:
-                json.dump(current_data, f, ensure_ascii=False, indent=4, cls=NpEncoder)
-            
-            print(f"💾 Changes Saved! Total Samples: {len(current_data)}")
 
         print(f"🧹 {model_name} is being deleted from memory...")
         del llm_wrapper
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-            
-    print(f"\n✅ ALL PROCESSES COMPLETED. Final File: {output_file}")
+
+    print(f"\n✅ ALL PROCESSES COMPLETED. Final File: {save_file}")
 
 
 if __name__=="__main__":
@@ -234,5 +215,5 @@ if __name__=="__main__":
         dataset_names=datasets_to_run, 
         num_samples=5,  
         num_generations=5,
-        output_file="hallucination_dataset.json" 
+        save_file="hallucination_dataset.json" 
     )

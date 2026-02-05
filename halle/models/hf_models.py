@@ -34,6 +34,12 @@ class HuggingfaceModel:
             self.model.eval()
             self.device = next(self.model.parameters()).device
 
+    def _apply_template(self, question):
+        messages = [
+            {"role": "user", "content": question}
+        ]
+        return self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+
     def _get_quantization_kwargs(self) -> dict:
         """Builds the BitsAndBytesConfig for quantization."""
         kwargs = {"max_memory": {0: '80GIB'}}
@@ -96,7 +102,8 @@ class HuggingfaceModel:
         )
         
     def predict(self, question):
-        inputs = self.tokenizer(question, return_tensors="pt").to(self.device)
+        prompt = self._apply_template(question)
+        inputs = self.tokenizer(prompt, return_tensors="pt").to(self.device)
         n_input_tokens = inputs.input_ids.shape[1]
 
         with torch.no_grad():
@@ -112,14 +119,7 @@ class HuggingfaceModel:
               max_new_tokens=512
           )
 
-        full_answer = self.tokenizer.decode(output.sequences[0], skip_special_tokens=True)
-
-        if full_answer.startswith(question):
-          question_offset = len(question)
-
-        answer = full_answer[question_offset:]
-
-        n_generated = len(output.sequences[0]) - n_input_tokens
+        answer = self.tokenizer.decode(output.sequences[0][n_input_tokens:], skip_special_tokens=True).strip()
 
         # Get log_likelihoods.
         # outputs.scores are the logits for the generated token.
@@ -128,16 +128,8 @@ class HuggingfaceModel:
         # outputs.sequences is the sequence of all tokens: input and generated.
         transition_scores = self.model.compute_transition_scores(
             output.sequences, output.scores, normalize_logits=True)
-        # Transition_scores[0] only contains the scores for the first generated tokens.
 
-        log_likelihoods = [score.item() for score in transition_scores[0]]
-        if len(log_likelihoods) == 1:
-            logging.warning('Taking first and only generation for log likelihood!')
-            log_likelihoods = log_likelihoods
-        else:
-            log_likelihoods = log_likelihoods[:n_generated]
-
-        if len(log_likelihoods) == 0:
-            raise ValueError
+        n_generated = len(output.sequences[0]) - n_input_tokens
+        log_likelihoods = [score.item() for score in transition_scores[0][:n_generated]]
 
         return answer, log_likelihoods

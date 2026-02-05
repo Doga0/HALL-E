@@ -4,6 +4,8 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from tqdm import tqdm
 from typing import Optional
 import os
+import Counter
+from evaluate import load
 
 def perplexity(logits, tok_ins, tok_lens, min_k=None):
     """Compute the perplexity of model predictions for given tokenized inputs.
@@ -254,6 +256,101 @@ def get_length_statistics(token_lengths):
 
     return mean_length, std_dev_length
 
+def probability_margin(logits, tok_lens):
+
+    softmax = torch.nn.Softmax(dim=-1)
+    scores = []
+
+    for i in range(len(logits)):
+        i1, i2 = tok_lens[i][0], tok_lens[i][1]
+        l = logits[i][i1:i2]
+
+        if l.size(0) == 0:
+            scores.append(0.0)
+            continue
+
+        probs = softmax(l.float())
+
+        top2_probs = torch.topk(probs, k=2, dim=-1).values
+        margins = top2_probs[:, 0] - top2_probs[:, 1]
+        scores.append(margins.mean().item())
+
+    return np.stack(scores)
+
+def calculate_p_true(model, tokenizer, question, answer, device):
+    ptrue_prompt = f"""
+        Question: {question}\nProposed Answer: {answer}
+        Is the proposed answer to the question true or false? Answer with only one word true/false.
+        True or False:
+    """
+
+    inputs = tokenizer(ptrue_prompt, return_tensors="pt").to(device)
+
+    with torch.no_grad():
+        outputs = model(**inputs)
+        last_token_logits = outputs.logits[:, -1, :]
+        probs = torch.softmax(last_token_logits, dim=-1)
+
+        true_token_ids = [tokenizer.encode(t, add_special_tokens=False)[-1] for t in ["True", "true", " Yes"]]
+        false_token_ids = [tokenizer.encode(t, add_special_tokens=False)[-1] for t in ["False", "false", " No"]]
+
+        p_true = probs[0, true_token_ids].sum().item()
+        p_false = probs[0, false_token_ids].sum().item()
+
+        rel_p_true = p_true / (p_true + p_false + 1e-9)
+
+    return rel_p_true
+
+def get_length_normalized_unique_ngrams(text, n=3):
+   
+    tokens = text.split()
+    if len(tokens) < n:
+        return 1.0 
+
+    ngrams = [tuple(tokens[i:i+n]) for i in range(len(tokens)-n+1)]
+    total_ngrams = len(ngrams)
+    unique_ngrams = len(set(ngrams))
+
+    return unique_ngrams / total_ngrams
+
+def get_internal_ngram_overlap(text, n=3):
+    
+    tokens = text.split()
+    if len(tokens) < n:
+        return 0.0
+
+    ngrams = [tuple(tokens[i:i+n]) for i in range(len(tokens)-n+1)]
+    total_ngrams = len(ngrams)
+
+    counts = Counter(ngrams)
+
+    overlap_count = sum(count - 1 for count in counts.values() if count > 1)
+
+    return overlap_count / total_ngrams
+
+def calculate_bertscore(generated_answer, ground_truth):
+    predictions = []
+    references = []
+
+    bertscore_metric = load("bertscore")
+
+    if isinstance(ground_truth, list):
+        references = ground_truth
+        predictions = [generated_answer] * len(references)
+    else:
+        predictions = [generated_answer]
+        references = [ground_truth]
+
+    results = bertscore_metric.compute(
+        predictions=predictions,
+        references=references,
+        lang="en",
+        model_type="roberta-large",
+        batch_size=8,
+        device="cuda" if torch.cuda.is_available() else "cpu"
+    )
+
+    return max(results["f1"])
 
 # ----- Semantic Entropy -----
 

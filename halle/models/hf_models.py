@@ -116,7 +116,7 @@ class HuggingfaceModel:
               temperature=1,
               eos_token_id=self.tokenizer.eos_token_id,
               pad_token_id=self.tokenizer.pad_token_id,
-              max_new_tokens=512
+              max_new_tokens=256
           )
 
         answer = self.tokenizer.decode(output.sequences[0][n_input_tokens:], skip_special_tokens=True).strip()

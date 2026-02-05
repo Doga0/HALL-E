@@ -9,10 +9,10 @@ import numpy as np
 import gc
 import shutil
 
-def fetch_dataset(data_name, split="train"):
+def fetch_dataset(data_name):
     """
     Fetches and standardizes NQ-Open, TruthfulQA, and SVAMP datasets.
-    
+
     Returns:
         List[Dict]: A list of objects with 'question' (str) and 'answers' (list of str).
     """
@@ -20,29 +20,29 @@ def fetch_dataset(data_name, split="train"):
 
     # TruthfulQA (Generation Task)
     if data_name == "truthful_qa":
-        raw_data = load_dataset("truthful_qa", "generation", split=split)
+        raw_data = load_dataset("domenicrosati/TruthfulQA", split="train")
         for item in raw_data:
             standardized_data.append({
-                "question": item["question"],
-                "answers": item["correct_answers"] 
+                "question": item["Question"],
+                "answers": item["Correct Answers"] 
             })
 
     # NQ-Open (Natural Questions Open)
     elif data_name == "nq_open":
-        raw_data = load_dataset("nq_open", split=split)
+        raw_data = load_dataset("google-research-datasets/nq_open", split="train")
         for item in raw_data:
             standardized_data.append({
                 "question": item["question"],
-                "answers": item["answer"] 
+                "answers": item["answer"]
             })
 
     # SVAMP (Adversarial Math Problems)
     elif data_name == "svamp":
-        raw_data = load_dataset("Chillee/SVAMP", split=split)
+        raw_data = load_dataset("ChilleD/SVAMP", split="train")
         for item in raw_data:
             standardized_data.append({
                 "question": item['question_concat'],
-                "answers":  f"{item["Equation"]}={item["Answer"]}"
+                "answers": [f"{item['Equation']}={item['Answer']}"]
             })
 
     else:

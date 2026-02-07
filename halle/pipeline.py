@@ -62,6 +62,7 @@ def init_model(model_name):
 def compute_scores(llm_wrapper, dataset_name, num_generations=2, num_samples=None, save_file="hall-det.jsonl"):
     tokenizer = llm_wrapper.tokenizer
     model = llm_wrapper.model
+    model.set_attn_implementation('eager')
     device = model.device
 
     print("Loading Entailment Model...")

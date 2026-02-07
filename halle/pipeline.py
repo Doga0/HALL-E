@@ -150,9 +150,6 @@ def compute_scores(llm_wrapper, dataset_name, num_generations=2, num_samples=Non
                 model, tokenizer, prompt, main_answer, device
             )
 
-            #BERTScore
-            sample_results["metrics"]["bert_score"] = calculate_bertscore(main_answer, ground_truth)
-
             # Length metrics
             mean_l, std_l = get_length_statistics([len(answer_tokens)])
             sample_results["metrics"]["avg_length"] = mean_l

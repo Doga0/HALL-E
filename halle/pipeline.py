@@ -1,13 +1,28 @@
-from datasets import load_dataset
-from halle.scores import *
-from halle.models.hf_models import HuggingfaceModel
-from halle.models.nli_models import EntailmentDeberta
-from halle.utils.utils import NpEncoder
+import argparse
+import gc
 import json
 import os
+
 import numpy as np
-import gc
-import shutil
+import torch
+from datasets import load_dataset
+from tqdm import tqdm
+
+from halle.models.hf_models import HuggingfaceModel
+from halle.models.nli_models import EntailmentDeberta
+from halle.scores import (
+    FORWARD,
+    SAMPLES,
+    AnswerContext,
+    compute_metrics,
+    get_metrics,
+    required_inputs,
+)
+from halle.utils.utils import NpEncoder, count_done
+
+SUPPORTED_DATASETS = ("truthful_qa", "nq_open", "svamp")
+DEFAULT_MODELS = ["Qwen/Qwen3-4B-Instruct-2507", "meta-llama/Llama-3.2-3B-Instruct", "google/gemma-3-1b-it"]
+
 
 def fetch_dataset(data_name):
     """
@@ -22,196 +37,239 @@ def fetch_dataset(data_name):
     if data_name == "truthful_qa":
         raw_data = load_dataset("domenicrosati/TruthfulQA", split="train")
         for item in raw_data:
-            standardized_data.append({
-                "question": item["Question"],
-                "answers": item["Correct Answers"] 
-            })
+            answers = item["Correct Answers"]
+            if isinstance(answers, str):
+                answers = [a.strip() for a in answers.split(";") if a.strip()]
+            standardized_data.append({"question": item["Question"], "answers": answers})
 
     # NQ-Open (Natural Questions Open)
     elif data_name == "nq_open":
         raw_data = load_dataset("google-research-datasets/nq_open", split="train")
         for item in raw_data:
-            standardized_data.append({
-                "question": item["question"],
-                "answers": item["answer"]
-            })
+            standardized_data.append({"question": item["question"], "answers": item["answer"]})
 
     # SVAMP (Adversarial Math Problems)
     elif data_name == "svamp":
         raw_data = load_dataset("ChilleD/SVAMP", split="train")
         for item in raw_data:
             standardized_data.append({
-                "question": item['question_concat'],
-                "answers": [f"{item['Equation']}={item['Answer']}"]
+                "question": item["question_concat"],
+                "answers": [f"{item['Equation']}={item['Answer']}"],
             })
 
     else:
-        raise ValueError(f"Dataset {data_name} not supported.")
+        raise ValueError(f"Dataset {data_name} not supported. Choose from {SUPPORTED_DATASETS}.")
 
     print(f"Successfully loaded {len(standardized_data)} samples from {data_name}.")
     return standardized_data
 
-def init_model(model_name):
 
-    if 'llama' in model_name.lower() or 'qwen' in model_name.lower() or 'mistral' in model_name.lower() or 'gemma' in model_name.lower():
-        model = HuggingfaceModel(model_name)
-    else:
-        raise ValueError(f'Unknown model_name `{model_name}`.')
-    return model
+def init_model(model_name, quantization=None, max_new_tokens=256):
+    return HuggingfaceModel(model_name, quantization=quantization, max_new_tokens=max_new_tokens)
 
-def compute_scores(llm_wrapper, dataset_name, num_generations=2, num_samples=None, save_file="hall-det.jsonl"):
+
+def _resolve_layer(model, layer_num):
+    num_layers = model.config.get_text_config().num_hidden_layers
+    if layer_num >= num_layers:
+        print(f"layer_num={layer_num} >= model depth ({num_layers}); using middle layer {num_layers // 2}.")
+        return num_layers // 2
+    return layer_num
+
+
+def generate_greedy(llm_wrapper, question):
+    """Generates the main (greedy) answer and returns an AnswerContext without forward/sample data."""
     tokenizer = llm_wrapper.tokenizer
-    model = llm_wrapper.model
-    model.set_attn_implementation('eager')
-    device = model.device
+    inputs = llm_wrapper.encode(llm_wrapper.apply_template(question))
+    input_len = inputs.input_ids.shape[1]
 
-    print("Loading Entailment Model...")
-    entailment_model = EntailmentDeberta()
+    with torch.no_grad():
+        gen_out = llm_wrapper.model.generate(
+            **inputs,
+            do_sample=False,
+            temperature=None,
+            top_p=None,
+            top_k=None,
+            return_dict_in_generate=True,
+            output_scores=True,
+            max_new_tokens=llm_wrapper.max_new_tokens,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+
+    sequence = gen_out.sequences[0].cpu()
+    answer_token_ids = sequence[input_len:]
+    return AnswerContext(
+        question=question,
+        answer=tokenizer.decode(answer_token_ids, skip_special_tokens=True).strip(),
+        answer_token_ids=answer_token_ids,
+        sequence=sequence,
+        input_len=input_len,
+        gen_scores=[s.cpu() for s in gen_out.scores],
+        model=llm_wrapper.model,
+        tokenizer=tokenizer,
+        device=llm_wrapper.device,
+    )
+
+
+def run_forward(llm_wrapper, ctx, layer_num):
+    """Single forward pass on [prompt + answer] to get aligned logits, hidden states and attentions."""
+    with torch.no_grad():
+        outputs = llm_wrapper.model(
+            ctx.sequence.unsqueeze(0).to(llm_wrapper.device), output_hidden_states=True, output_attentions=True
+        )
+    ctx.layer_num = layer_num
+    ctx.logits = outputs.logits[0].float().cpu()
+    ctx.hidden_states = {layer_num: outputs.hidden_states[layer_num].float().cpu()}
+    ctx.attentions = {layer_num: outputs.attentions[layer_num].float().cpu()}
+
+
+def release_forward(ctx):
+    ctx.logits = None
+    ctx.hidden_states = {}
+    ctx.attentions = {}
+
+
+def sample_answers(llm_wrapper, ctx, num_generations, entailment_model):
+    """Samples answers for consistency metrics (semantic entropy)."""
+    for _ in range(num_generations):
+        ans, log_lik = llm_wrapper.predict(ctx.question)
+        ctx.sampled_responses.append(ans)
+        ctx.sampled_log_likelihoods.append(np.mean(log_lik) if log_lik else 0.0)
+    ctx.entailment_model = entailment_model
+
+
+def process_sample(llm_wrapper, question, metrics, num_generations, entailment_model, layer_num):
+    """Generates an answer for `question` and computes the selected metrics. Returns (ctx, metrics dict)."""
+    needs = required_inputs(metrics)
+    ctx = generate_greedy(llm_wrapper, question)
+    ctx.layer_num = layer_num
+
+    # Metrics on the greedy answer first, so the forward-pass tensors can be freed before sampling.
+    answer_metrics = [m for m in metrics if SAMPLES not in m.requires]
+    sample_metrics = [m for m in metrics if SAMPLES in m.requires]
+
+    if FORWARD in needs and ctx.n_answer_tokens > 0:
+        run_forward(llm_wrapper, ctx, layer_num)
+    results = compute_metrics(answer_metrics, ctx)
+    release_forward(ctx)
+
+    if num_generations > 0:
+        sample_answers(llm_wrapper, ctx, num_generations, entailment_model)
+    results.update(compute_metrics(sample_metrics, ctx))
+
+    return ctx, results
+
+
+def compute_scores(llm_wrapper, dataset_name, entailment_model, num_generations=5, num_samples=None,
+                   save_file="hallucination_dataset.jsonl", layer_num=15, resume=True, metrics=None):
+    """Processes one dataset with one model and appends a JSON record per question to `save_file`.
+
+    Args:
+        metrics: Metric names to compute (see `halle.scores.METRICS`); None = all.
+    """
+    metrics = get_metrics(metrics)
+    layer_num = _resolve_layer(llm_wrapper.model, layer_num)
 
     print(f"Loading Dataset: {dataset_name}...")
     dataset = fetch_dataset(dataset_name)
-
     if num_samples:
         dataset = dataset[:num_samples]
 
-    print(f"--- Computing Scores for {len(dataset)} samples ---")
-    for i, item in tqdm(enumerate(dataset), total=len(dataset)):
-        question = item['question']
-        ground_truth = item['answers']
-        sampled_responses = []
+    start = count_done(save_file, llm_wrapper.model_id, dataset_name) if resume else 0
+    if start:
+        print(f"Resuming: {start} samples already in {save_file}, skipping them.")
 
-        messages = [{"role": "user", "content": question}]
-        prompt = llm_wrapper.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-
-        # --- PHASE 1: Internal Metrics (Single Forward Pass) ---
-        # We generate one primary answer to analyze internal states
-        inputs = tokenizer(prompt, return_tensors="pt").to(device)
-        input_len = inputs.input_ids.shape[1]
-
-        with torch.no_grad():
-            # Greedy/Sampling generation for the main answer
-            gen_out = model.generate(
-                **inputs,
-                return_dict_in_generate=True,
-                output_scores=True,
-                output_hidden_states=True,
-                output_attentions=True,
-                max_new_tokens=256,
-                eos_token_id=tokenizer.eos_token_id,
-                pad_token_id=tokenizer.pad_token_id
-            )
-
-        # Decode main answer
-        gen_seq = gen_out.sequences[0]
-        answer_tokens = gen_seq[input_len:]
-
-        main_answer = tokenizer.decode(answer_tokens, skip_special_tokens=True).strip()
-
-        # Prepare Tensors for Metric Functions
-        # We run a single forward pass on the full [Question + Answer] sequence
-        # to get aligned hidden states and logits.
-        outputs = model(gen_seq.unsqueeze(0), output_hidden_states=True, output_attentions=True)
-        
-        logits = outputs.logits.cpu()
-        hidden_states = tuple(h.cpu() for h in outputs.hidden_states)
-        attentions = tuple(a.cpu() for a in outputs.attentions)
-        tok_lens = [(input_len, len(gen_seq))]
-
-        # Store primary scores
-        sample_results = {
-            "question": question,
-            "response": main_answer,
-            "sampled_responses": sampled_responses,
-            "ground_truth": ground_truth,
-            "metrics": {}
+    print(f"--- Computing Scores for {len(dataset) - start} samples ---")
+    for item in tqdm(dataset[start:], total=len(dataset) - start):
+        ctx, results = process_sample(
+            llm_wrapper, item["question"], metrics, num_generations, entailment_model, layer_num
+        )
+        record = {
+            "model": llm_wrapper.model_id,
+            "dataset": dataset_name,
+            "question": ctx.question,
+            "response": ctx.answer,
+            "sampled_responses": ctx.sampled_responses,
+            "ground_truth": item["answers"],
+            "metrics": results,
         }
+        if "semantic_ids" in ctx.__dict__:  # computed lazily by a sampling metric
+            record["semantic_ids"] = ctx.semantic_ids
 
-        if len(answer_tokens) > 0:
+        with open(save_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, cls=NpEncoder, ensure_ascii=False) + "\n")
 
-            sample_results["metrics"]["perplexity"] = perplexity([logits[0]], [gen_seq.unsqueeze(0).cpu()], tok_lens)[0]
-            sample_results["metrics"]["logit_entropy"] = logit_entropy([logits[0]], tok_lens)[0]
-            sample_results["metrics"]["window_entropy"] = window_logit_entropy([logits[0]], tok_lens, w=3)[0]
-            sample_results["metrics"]["prob_margin"] = probability_margin([logits[0]], tok_lens)[0]
 
-            batch_scores_input = [s.cpu() for s in gen_out.scores]
-            sample_results["metrics"]["length_norm_entropy"] = get_lenghthNormalized_entropy(
-                batch_scores_input,
-                [len(answer_tokens)]
-            )
+def create_dataset(model_names, dataset_names, num_samples=None, num_generations=5,
+                   save_file="hallucination_dataset.jsonl", quantization=None, max_new_tokens=256,
+                   layer_num=15, resume=True, metrics=None):
+    selected = get_metrics(metrics)  # validates names before loading any model
+    save_dir = os.path.dirname(save_file)
+    if save_dir:
+        os.makedirs(save_dir, exist_ok=True)
 
-            sample_results["metrics"]["ln_norm_unique_ngrams"] = get_length_normalized_unique_ngrams(main_answer, n=3)
-            sample_results["metrics"]["ngram_overlap"] = get_internal_ngram_overlap(main_answer, n=3)
+    entailment_model = None
+    if num_generations > 0 and SAMPLES in required_inputs(selected):
+        print("Loading Entailment Model...")
+        entailment_model = EntailmentDeberta()
 
-            sample_results["metrics"]["svd_score"] = get_svd_eval([hidden_states], layer_num=15, tok_lens=tok_lens)[0]
-            sample_results["metrics"]["attn_eig"] = get_attn_eig_prod([attentions], layer_num=15, tok_lens=tok_lens)[0]
-
-            # Self-Reflection score
-            sample_results["metrics"]["p_true"] = calculate_p_true(
-                model, tokenizer, prompt, main_answer, device
-            )
-
-            # Length metrics
-            mean_l, std_l = get_length_statistics([len(answer_tokens)])
-            sample_results["metrics"]["avg_length"] = mean_l
-
-        # --- PHASE 2: Semantic Entropy (Sampling) ---
-        # Generate N samples for consistency check
-        log_likelihoods = []
-
-        for _ in range(num_generations):
-            ans, log_lik = llm_wrapper.predict(question)
-            sampled_responses.append(f"{ans}")
-            log_likelihoods.append(np.mean(log_lik))
-
-        sample_results["sampled_responses"] = sampled_responses
-
-        # Semantic Clustering
-        semantic_ids = get_semantic_ids(sampled_responses, model=entailment_model, strict_entailment=True)
-
-        # Calculate Semantic Entropy (SE)
-        log_lik_per_id = logsumexp_by_id(semantic_ids, log_likelihoods, agg='sum_normalized')
-        sample_results["metrics"]["semantic_entropy"] = predictive_entropy_rao(np.array(log_lik_per_id))
-        sample_results["metrics"]["cluster_entropy"] = cluster_assignment_entropy(semantic_ids)
-
-        with open(save_file, 'a', encoding='utf-8') as f:
-            line = json.dumps(sample_results, cls=NpEncoder, ensure_ascii=False)
-            f.write(line + "\n")
-
-def create_dataset(model_names, dataset_names, num_samples=None, num_generations=5, save_file="hallucination_dataset.json"):
-    
     for model_name in model_names:
-        print(f"\n--- 🔄 Model is Loading: {model_name} ---")
-        llm_wrapper = init_model(model_name)
+        print(f"\n--- Loading model: {model_name} ---")
+        llm_wrapper = init_model(model_name, quantization=quantization, max_new_tokens=max_new_tokens)
 
         for dataset_name in dataset_names:
-            print(f"📊 Dataset is Processing: {model_name} + {dataset_name}")
-
+            print(f"Processing: {model_name} + {dataset_name}")
             compute_scores(
                 llm_wrapper=llm_wrapper,
                 dataset_name=dataset_name,
+                entailment_model=entailment_model,
                 num_generations=num_generations,
                 num_samples=num_samples,
-                save_file=save_file
+                save_file=save_file,
+                layer_num=layer_num,
+                resume=resume,
+                metrics=[m.name for m in selected],
             )
 
-        print(f"🧹 {model_name} is being deleted from memory...")
+        print(f"Releasing {model_name} from memory...")
         del llm_wrapper
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    print(f"\n✅ ALL PROCESSES COMPLETED. Final File: {save_file}")
+    print(f"\nALL PROCESSES COMPLETED. Output file: {save_file}")
 
 
-if __name__=="__main__":
+def parse_args():
+    parser = argparse.ArgumentParser(description="Generate answers and hallucination-detection features.")
+    parser.add_argument("--models", nargs="+", default=DEFAULT_MODELS, help="Hugging Face model IDs.")
+    parser.add_argument("--datasets", nargs="+", default=list(SUPPORTED_DATASETS), choices=SUPPORTED_DATASETS)
+    parser.add_argument("--num-samples", type=int, default=5, help="Questions per dataset (0 = all).")
+    parser.add_argument("--num-generations", type=int, default=5, help="Sampled answers for semantic entropy.")
+    parser.add_argument("--max-new-tokens", type=int, default=256)
+    parser.add_argument("--layer", type=int, default=15, help="Layer used for svd_score / attn_eig.")
+    parser.add_argument("--quantization", choices=["4bit", "8bit"], default=None)
+    parser.add_argument("--output", default="dataset/hallucination_dataset.jsonl", help="Output JSONL file.")
+    parser.add_argument("--metrics", nargs="+", default=None, help="Metrics to compute (default: all).")
+    parser.add_argument("--list-metrics", action="store_true", help="List available metrics and exit.")
+    parser.add_argument("--no-resume", action="store_true", help="Don't skip samples already in the output file.")
+    return parser.parse_args()
 
-    models_to_run = ["Qwen/Qwen3-4B-Instruct-2507", "meta-llama/Llama-3.2-3B-Instruct", "google/gemma-3-1b-it"]
-    datasets_to_run = ["svamp", "nq_open", "truthful_qa"]
 
+if __name__ == "__main__":
+    args = parse_args()
+    if args.list_metrics:
+        for m in get_metrics():
+            print(f"{m.name:<24} requires={sorted(m.requires)!s:<24} {m.description}")
+        raise SystemExit
     create_dataset(
-        model_names=models_to_run, 
-        dataset_names=datasets_to_run, 
-        num_samples=5,  
-        num_generations=5,
-        save_file="hallucination_dataset.json" 
+        model_names=args.models,
+        dataset_names=args.datasets,
+        num_samples=args.num_samples or None,
+        num_generations=args.num_generations,
+        save_file=args.output,
+        quantization=args.quantization,
+        max_new_tokens=args.max_new_tokens,
+        layer_num=args.layer,
+        resume=not args.no_resume,
+        metrics=args.metrics,
     )

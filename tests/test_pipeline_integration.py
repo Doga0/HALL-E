@@ -6,6 +6,8 @@ import pytest
 import torch
 
 import halle.pipeline as pl
+from halle.config import RunConfig
+from halle.schema import SCHEMA_VERSION, Record
 from halle.scores import get_metrics
 
 pytestmark = pytest.mark.integration
@@ -33,13 +35,21 @@ def read(path):
     return [json.loads(line) for line in open(path, encoding="utf-8")]
 
 
+def run(llm, out, **kw):
+    args = dict(num_generations=2, num_samples=3, save_file=str(out))
+    args.update(kw)
+    pl.compute_scores(llm, "svamp", FakeEntailment(), **args)
+
+
 def test_all_metrics_written(llm, tmp_path):
     out = tmp_path / "out.jsonl"
     pl.compute_scores(llm, "svamp", FakeEntailment(), num_generations=3, num_samples=2, save_file=str(out))
 
     rows = read(out)
     assert len(rows) == 2
-    for row in rows:
+    for i, row in enumerate(rows):
+        assert row["schema_version"] == SCHEMA_VERSION and row["sample_index"] == i
+        Record.from_json(json.dumps(row))  # matches the schema
         assert row["model"] == TINY_MODEL and row["dataset"] == "svamp"
         assert len(row["sampled_responses"]) == 3
         assert len(row["semantic_ids"]) == 3
@@ -52,6 +62,40 @@ def test_resume_skips_done_samples(llm, tmp_path):
     pl.compute_scores(llm, "svamp", FakeEntailment(), num_generations=0, num_samples=2, save_file=out)
     pl.compute_scores(llm, "svamp", FakeEntailment(), num_generations=0, num_samples=3, save_file=out)
     assert [r["question"] for r in read(out)] == ["What is 0+0?", "What is 1+1?", "What is 2+2?"]
+
+
+def test_resumed_run_equals_uninterrupted_run(llm, tmp_path):
+    """Per-sample seeding: stopping and resuming must not change any sampled answer."""
+    full, resumed = tmp_path / "full.jsonl", tmp_path / "resumed.jsonl"
+    run(llm, full, seed=1)
+    run(llm, resumed, seed=1, num_samples=1)
+    run(llm, resumed, seed=1)
+
+    def strip(rows):
+        return [{k: v for k, v in r.items() if k != "run_id"} for r in rows]
+
+    assert strip(read(full)) == strip(read(resumed))
+
+
+def test_seed_changes_samples(llm, tmp_path):
+    run(llm, tmp_path / "a.jsonl", seed=1, num_generations=4)
+    run(llm, tmp_path / "b.jsonl", seed=2, num_generations=4)
+    a, b = read(tmp_path / "a.jsonl"), read(tmp_path / "b.jsonl")
+    assert [r["response"] for r in a] == [r["response"] for r in b]  # greedy answer is seed-independent
+    assert [r["sampled_responses"] for r in a] != [r["sampled_responses"] for r in b]
+
+
+def test_create_dataset_logs_run(llm, tmp_path, monkeypatch):
+    monkeypatch.setattr(pl, "init_model", lambda *a, **k: llm)
+    monkeypatch.setattr(pl, "EntailmentDeberta", FakeEntailment)
+    cfg = RunConfig(models=[TINY_MODEL], datasets=["svamp"], num_samples=2, num_generations=2,
+                    output=str(tmp_path / "out" / "data.jsonl"))
+    pl.create_dataset(cfg)
+
+    runs = read(cfg.runs_file)
+    rows = read(cfg.output)
+    assert len(runs) == 1 and runs[0]["config"]["num_samples"] == 2
+    assert len(rows) == 2 and {r["run_id"] for r in rows} == {runs[0]["run_id"]}
 
 
 def test_metric_selection_skips_unneeded_work(llm, tmp_path, monkeypatch):

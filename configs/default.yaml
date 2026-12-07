@@ -1,0 +1,15 @@
+# Default run. Any key can be overridden on the command line, e.g. --num-samples 100.
+models:
+  - Qwen/Qwen3-4B-Instruct-2507
+  - meta-llama/Llama-3.2-3B-Instruct
+  - google/gemma-3-1b-it
+datasets: [svamp, nq_open, truthful_qa]
+num_samples: 5          # questions per dataset; null = all
+num_generations: 5      # sampled answers per question (semantic entropy)
+max_new_tokens: 256
+layer: 15               # layer used by svd_score / attn_eig
+quantization: null      # null, 4bit or 8bit
+metrics: null           # null = all; see `python -m halle.pipeline --list-metrics`
+seed: 0
+output: dataset/hallucination_dataset.jsonl
+resume: true

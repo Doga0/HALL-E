@@ -1,15 +1,17 @@
 import argparse
 import gc
-import json
 import os
 
 import numpy as np
 import torch
-from datasets import load_dataset
 from tqdm import tqdm
+from transformers import set_seed
 
+from halle.config import RunConfig, log_run, new_run_id
+from halle.data import DATASETS, fetch_dataset
 from halle.models.hf_models import HuggingfaceModel
 from halle.models.nli_models import EntailmentDeberta
+from halle.schema import Record
 from halle.scores import (
     FORWARD,
     SAMPLES,
@@ -18,50 +20,7 @@ from halle.scores import (
     get_metrics,
     required_inputs,
 )
-from halle.utils.utils import NpEncoder, count_done
-
-SUPPORTED_DATASETS = ("truthful_qa", "nq_open", "svamp")
-DEFAULT_MODELS = ["Qwen/Qwen3-4B-Instruct-2507", "meta-llama/Llama-3.2-3B-Instruct", "google/gemma-3-1b-it"]
-
-
-def fetch_dataset(data_name):
-    """
-    Fetches and standardizes NQ-Open, TruthfulQA, and SVAMP datasets.
-
-    Returns:
-        List[Dict]: A list of objects with 'question' (str) and 'answers' (list of str).
-    """
-    standardized_data = []
-
-    # TruthfulQA (Generation Task)
-    if data_name == "truthful_qa":
-        raw_data = load_dataset("domenicrosati/TruthfulQA", split="train")
-        for item in raw_data:
-            answers = item["Correct Answers"]
-            if isinstance(answers, str):
-                answers = [a.strip() for a in answers.split(";") if a.strip()]
-            standardized_data.append({"question": item["Question"], "answers": answers})
-
-    # NQ-Open (Natural Questions Open)
-    elif data_name == "nq_open":
-        raw_data = load_dataset("google-research-datasets/nq_open", split="train")
-        for item in raw_data:
-            standardized_data.append({"question": item["question"], "answers": item["answer"]})
-
-    # SVAMP (Adversarial Math Problems)
-    elif data_name == "svamp":
-        raw_data = load_dataset("ChilleD/SVAMP", split="train")
-        for item in raw_data:
-            standardized_data.append({
-                "question": item["question_concat"],
-                "answers": [f"{item['Equation']}={item['Answer']}"],
-            })
-
-    else:
-        raise ValueError(f"Dataset {data_name} not supported. Choose from {SUPPORTED_DATASETS}.")
-
-    print(f"Successfully loaded {len(standardized_data)} samples from {data_name}.")
-    return standardized_data
+from halle.utils.utils import completed_indices
 
 
 def init_model(model_name, quantization=None, max_new_tokens=256):
@@ -160,11 +119,13 @@ def process_sample(llm_wrapper, question, metrics, num_generations, entailment_m
 
 
 def compute_scores(llm_wrapper, dataset_name, entailment_model, num_generations=5, num_samples=None,
-                   save_file="hallucination_dataset.jsonl", layer_num=15, resume=True, metrics=None):
-    """Processes one dataset with one model and appends a JSON record per question to `save_file`.
+                   save_file="hallucination_dataset.jsonl", layer_num=15, resume=True, metrics=None,
+                   seed=0, run_id="adhoc"):
+    """Processes one dataset with one model and appends a Record per question to `save_file`.
 
     Args:
         metrics: Metric names to compute (see `halle.scores.METRICS`); None = all.
+        seed: Sample i is generated with seed `seed + i`, so results don't depend on resuming.
     """
     metrics = get_metrics(metrics)
     layer_num = _resolve_layer(llm_wrapper.model, layer_num)
@@ -174,60 +135,73 @@ def compute_scores(llm_wrapper, dataset_name, entailment_model, num_generations=
     if num_samples:
         dataset = dataset[:num_samples]
 
-    start = count_done(save_file, llm_wrapper.model_id, dataset_name) if resume else 0
-    if start:
-        print(f"Resuming: {start} samples already in {save_file}, skipping them.")
+    done = completed_indices(save_file, llm_wrapper.model_id, dataset_name) if resume else set()
+    todo = [i for i in range(len(dataset)) if i not in done]
+    if done:
+        print(f"Resuming: {len(dataset) - len(todo)} samples already in {save_file}, skipping them.")
 
-    print(f"--- Computing Scores for {len(dataset) - start} samples ---")
-    for item in tqdm(dataset[start:], total=len(dataset) - start):
+    print(f"--- Computing Scores for {len(todo)} samples ---")
+    for idx in tqdm(todo):
+        item = dataset[idx]
+        set_seed(seed + idx)
         ctx, results = process_sample(
             llm_wrapper, item["question"], metrics, num_generations, entailment_model, layer_num
         )
-        record = {
-            "model": llm_wrapper.model_id,
-            "dataset": dataset_name,
-            "question": ctx.question,
-            "response": ctx.answer,
-            "sampled_responses": ctx.sampled_responses,
-            "ground_truth": item["answers"],
-            "metrics": results,
-        }
-        if "semantic_ids" in ctx.__dict__:  # computed lazily by a sampling metric
-            record["semantic_ids"] = ctx.semantic_ids
-
+        record = Record(
+            run_id=run_id,
+            model=llm_wrapper.model_id,
+            dataset=dataset_name,
+            sample_index=idx,
+            question=ctx.question,
+            response=ctx.answer,
+            ground_truth=item["answers"],
+            metrics=results,
+            sampled_responses=ctx.sampled_responses,
+            # computed lazily, only if a sampling metric was selected
+            semantic_ids=ctx.__dict__.get("semantic_ids"),
+        )
         with open(save_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, cls=NpEncoder, ensure_ascii=False) + "\n")
+            f.write(record.to_json() + "\n")
 
 
-def create_dataset(model_names, dataset_names, num_samples=None, num_generations=5,
-                   save_file="hallucination_dataset.jsonl", quantization=None, max_new_tokens=256,
-                   layer_num=15, resume=True, metrics=None):
-    selected = get_metrics(metrics)  # validates names before loading any model
-    save_dir = os.path.dirname(save_file)
+def create_dataset(config: RunConfig):
+    """Runs every (model, dataset) pair of `config` and appends the records to `config.output`."""
+    selected = get_metrics(config.metrics)  # validates names before loading any model
+    unknown = [d for d in config.datasets if d not in DATASETS]
+    if unknown:
+        raise ValueError(f"Unknown datasets {unknown}. Available: {list(DATASETS)}")
+
+    save_dir = os.path.dirname(config.output)
     if save_dir:
         os.makedirs(save_dir, exist_ok=True)
 
+    run_id = new_run_id()
+    log_run(config, run_id)
+    print(f"Run {run_id} (config logged to {config.runs_file})")
+
     entailment_model = None
-    if num_generations > 0 and SAMPLES in required_inputs(selected):
+    if config.num_generations > 0 and SAMPLES in required_inputs(selected):
         print("Loading Entailment Model...")
         entailment_model = EntailmentDeberta()
 
-    for model_name in model_names:
+    for model_name in config.models:
         print(f"\n--- Loading model: {model_name} ---")
-        llm_wrapper = init_model(model_name, quantization=quantization, max_new_tokens=max_new_tokens)
+        llm_wrapper = init_model(model_name, quantization=config.quantization, max_new_tokens=config.max_new_tokens)
 
-        for dataset_name in dataset_names:
+        for dataset_name in config.datasets:
             print(f"Processing: {model_name} + {dataset_name}")
             compute_scores(
                 llm_wrapper=llm_wrapper,
                 dataset_name=dataset_name,
                 entailment_model=entailment_model,
-                num_generations=num_generations,
-                num_samples=num_samples,
-                save_file=save_file,
-                layer_num=layer_num,
-                resume=resume,
+                num_generations=config.num_generations,
+                num_samples=config.num_samples,
+                save_file=config.output,
+                layer_num=config.layer,
+                resume=config.resume,
                 metrics=[m.name for m in selected],
+                seed=config.seed,
+                run_id=run_id,
             )
 
         print(f"Releasing {model_name} from memory...")
@@ -236,40 +210,61 @@ def create_dataset(model_names, dataset_names, num_samples=None, num_generations
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    print(f"\nALL PROCESSES COMPLETED. Output file: {save_file}")
+    print(f"\nALL PROCESSES COMPLETED. Output file: {config.output}")
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(description="Generate answers and hallucination-detection features.")
-    parser.add_argument("--models", nargs="+", default=DEFAULT_MODELS, help="Hugging Face model IDs.")
-    parser.add_argument("--datasets", nargs="+", default=list(SUPPORTED_DATASETS), choices=SUPPORTED_DATASETS)
-    parser.add_argument("--num-samples", type=int, default=5, help="Questions per dataset (0 = all).")
-    parser.add_argument("--num-generations", type=int, default=5, help="Sampled answers for semantic entropy.")
-    parser.add_argument("--max-new-tokens", type=int, default=256)
-    parser.add_argument("--layer", type=int, default=15, help="Layer used for svd_score / attn_eig.")
-    parser.add_argument("--quantization", choices=["4bit", "8bit"], default=None)
-    parser.add_argument("--output", default="dataset/hallucination_dataset.jsonl", help="Output JSONL file.")
-    parser.add_argument("--metrics", nargs="+", default=None, help="Metrics to compute (default: all).")
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Generate answers and hallucination-detection features.",
+        epilog="Settings come from --config (if given); flags override them.",
+    )
+    parser.add_argument("--config", help="YAML config file (see configs/default.yaml).")
+    # All overrides default to None so that only flags given explicitly override the config.
+    parser.add_argument("--models", nargs="+", help="Hugging Face model IDs.")
+    parser.add_argument("--datasets", nargs="+", help=f"Datasets: {', '.join(DATASETS)}.")
+    parser.add_argument("--num-samples", type=int, help="Questions per dataset (0 = all).")
+    parser.add_argument("--num-generations", type=int, help="Sampled answers for semantic entropy.")
+    parser.add_argument("--max-new-tokens", type=int)
+    parser.add_argument("--layer", type=int, help="Layer used for svd_score / attn_eig.")
+    parser.add_argument("--quantization", choices=["4bit", "8bit"])
+    parser.add_argument("--metrics", nargs="+", help="Metrics to compute (default: all).")
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--output", help="Output JSONL file.")
+    parser.add_argument("--no-resume", dest="resume", action="store_const", const=False,
+                        help="Don't skip samples already in the output file.")
     parser.add_argument("--list-metrics", action="store_true", help="List available metrics and exit.")
-    parser.add_argument("--no-resume", action="store_true", help="Don't skip samples already in the output file.")
-    return parser.parse_args()
+    parser.add_argument("--list-datasets", action="store_true", help="List available datasets and exit.")
+    parser.add_argument("--print-config", action="store_true", help="Print the resolved config and exit.")
+    return parser.parse_args(argv)
 
 
-if __name__ == "__main__":
-    args = parse_args()
+def build_config(args) -> RunConfig:
+    overrides = {
+        k: getattr(args, k)
+        for k in ("models", "datasets", "num_samples", "num_generations", "max_new_tokens", "layer",
+                  "quantization", "metrics", "seed", "output", "resume")
+    }
+    if args.config:
+        return RunConfig.from_yaml(args.config, **overrides)
+    return RunConfig(**{k: v for k, v in overrides.items() if v is not None})
+
+
+def main(argv=None):
+    args = parse_args(argv)
     if args.list_metrics:
         for m in get_metrics():
             print(f"{m.name:<24} requires={sorted(m.requires)!s:<24} {m.description}")
-        raise SystemExit
-    create_dataset(
-        model_names=args.models,
-        dataset_names=args.datasets,
-        num_samples=args.num_samples or None,
-        num_generations=args.num_generations,
-        save_file=args.output,
-        quantization=args.quantization,
-        max_new_tokens=args.max_new_tokens,
-        layer_num=args.layer,
-        resume=not args.no_resume,
-        metrics=args.metrics,
-    )
+        return
+    if args.list_datasets:
+        for name, loader in DATASETS.items():
+            print(f"{name:<16} {(loader.__doc__ or '').strip()}")
+        return
+    config = build_config(args)
+    if args.print_config:
+        print(config.to_yaml(), end="")
+        return
+    create_dataset(config)
+
+
+if __name__ == "__main__":
+    main()

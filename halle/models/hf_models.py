@@ -4,28 +4,16 @@ from typing import Optional
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
-SUPPORTED_FAMILIES = ("llama", "mistral", "gemma", "qwen")
-
-
-def is_supported(model_id: str) -> bool:
-    model_id_lower = model_id.lower()
-    return any(family in model_id_lower for family in SUPPORTED_FAMILIES)
-
-
 class HuggingfaceModel:
     def __init__(self, model_id: str, quantization: Optional[str] = None, max_new_tokens: int = 256):
         """
-        Initializes and loads a Hugging Face chat model.
+        Initializes and loads a Hugging Face chat model (any causal LM with a chat template).
 
         Args:
             model_id: The full Hugging Face model ID (e.g. 'meta-llama/Llama-3.2-3B-Instruct').
             quantization: The quantization level. Can be '4bit', '8bit', or None.
             max_new_tokens: Maximum number of tokens generated per answer.
         """
-        if not is_supported(model_id):
-            raise ValueError(
-                f"Model family for '{model_id}' is not supported. Supported: {', '.join(SUPPORTED_FAMILIES)}."
-            )
         if quantization not in (None, "4bit", "8bit"):
             raise ValueError(f"Unknown quantization `{quantization}`. Use '4bit', '8bit' or None.")
 
@@ -34,6 +22,9 @@ class HuggingfaceModel:
         self.max_new_tokens = max_new_tokens
 
         self._load_model()
+
+        if not self.tokenizer.chat_template:
+            raise ValueError(f"'{model_id}' has no chat template; use an instruction-tuned (chat) model.")
 
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token

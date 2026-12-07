@@ -13,11 +13,11 @@ class NpEncoder(json.JSONEncoder):
         return super(NpEncoder, self).default(obj)
 
 
-def count_done(save_file, model_name, dataset_name):
-    """Number of records already written for (model, dataset) — used to resume interrupted runs."""
+def completed_indices(save_file, model_name, dataset_name):
+    """`sample_index` of every record already written for (model, dataset) — used to resume runs."""
+    done = set()
     if not os.path.exists(save_file):
-        return 0
-    done = 0
+        return done
     with open(save_file, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
@@ -27,6 +27,6 @@ def count_done(save_file, model_name, dataset_name):
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if rec.get("model") == model_name and rec.get("dataset") == dataset_name:
-                done += 1
+            if rec.get("model") == model_name and rec.get("dataset") == dataset_name and "sample_index" in rec:
+                done.add(rec["sample_index"])
     return done

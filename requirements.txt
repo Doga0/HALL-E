@@ -6,6 +6,7 @@ numpy
 tqdm
 sentencepiece
 protobuf
+pyyaml
 # optional
 bitsandbytes; platform_system != "Darwin"   # only needed for --quantization 4bit/8bit
 evaluate                                     # only needed for calculate_bertscore

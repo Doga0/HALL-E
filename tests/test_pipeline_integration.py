@@ -1,4 +1,5 @@
 """End-to-end tests with a tiny random model from the Hugging Face Hub (needs network on first run)."""
+
 import json
 import math
 
@@ -58,8 +59,13 @@ def generate(llm, path, **kw):
 
 
 def config(tmp_path, **kw):
-    args = dict(models=[TINY_MODEL], datasets=["svamp"], num_samples=2, num_generations=2,
-                output=str(tmp_path / "out" / "data.jsonl"))
+    args = dict(
+        models=[TINY_MODEL],
+        datasets=["svamp"],
+        num_samples=2,
+        num_generations=2,
+        output=str(tmp_path / "out" / "data.jsonl"),
+    )
     args.update(kw)
     return RunConfig(**args)
 
@@ -129,8 +135,12 @@ def test_score_without_model_runs_text_and_sampling_metrics(llm, tmp_path):
     gens = read_records(str(gen_path), GenerationRecord)
     scoring.score_generations(gens, get_metrics(), str(out), llm_wrapper=None, entailment_model=FakeEntailment())
     assert set(read(out)[0]["metrics"]) == {
-        "length_norm_entropy", "ln_norm_unique_ngrams", "ngram_overlap", "avg_length",
-        "semantic_entropy", "cluster_entropy",
+        "length_norm_entropy",
+        "ln_norm_unique_ngrams",
+        "ngram_overlap",
+        "avg_length",
+        "semantic_entropy",
+        "cluster_entropy",
     }
 
 
@@ -187,8 +197,9 @@ def test_new_metric_on_existing_generations(tmp_path, use_tiny_model):
     pl.create_dataset(cfg, "all")
     gens_before = read(cfg.generations_file)
 
-    rescored = config(tmp_path, metrics=["perplexity"], generations=cfg.generations_file,
-                      output=str(tmp_path / "rescored.jsonl"))
+    rescored = config(
+        tmp_path, metrics=["perplexity"], generations=cfg.generations_file, output=str(tmp_path / "rescored.jsonl")
+    )
     pl.create_dataset(rescored, "score")
     assert read(cfg.generations_file) == gens_before
     assert [list(r["metrics"]) for r in read(rescored.output)] == [["perplexity"]] * 2

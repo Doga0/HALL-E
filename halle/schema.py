@@ -18,7 +18,6 @@ GenerationRecord changelog:
 
 import json
 from dataclasses import asdict, dataclass, field
-from typing import Dict, List, Optional
 
 from halle.utils.utils import NpEncoder
 
@@ -54,20 +53,20 @@ class GenerationRecord(_JsonRecord):
     dataset: str
     sample_index: int  # position of the question in the dataset
     question: str
-    ground_truth: List[str]
+    ground_truth: list[str]
     response: str  # greedy answer
-    sequence: List[int]  # token ids of [chat prompt + greedy answer]
+    sequence: list[int]  # token ids of [chat prompt + greedy answer]
     input_len: int  # number of prompt tokens in `sequence`
-    step_max_logprobs: List[float]  # log max-probability of each generation step of the greedy answer
-    sampled_responses: List[str] = field(default_factory=list)
-    sampled_log_likelihoods: List[float] = field(default_factory=list)  # mean token log-lik per sample
+    step_max_logprobs: list[float]  # log max-probability of each generation step of the greedy answer
+    sampled_responses: list[str] = field(default_factory=list)
+    sampled_log_likelihoods: list[float] = field(default_factory=list)  # mean token log-lik per sample
     schema_version: int = GENERATION_SCHEMA_VERSION
 
     _version = GENERATION_SCHEMA_VERSION
 
     @property
-    def answer_token_ids(self) -> List[int]:
-        return self.sequence[self.input_len:]
+    def answer_token_ids(self) -> list[int]:
+        return self.sequence[self.input_len :]
 
 
 @dataclass
@@ -78,11 +77,11 @@ class Record(_JsonRecord):
     sample_index: int  # position of the question in the dataset
     question: str
     response: str  # greedy answer
-    ground_truth: List[str]
-    metrics: Dict[str, float]
-    sampled_responses: List[str] = field(default_factory=list)
-    semantic_ids: Optional[List[int]] = None  # cluster id of each sampled response
-    generation_run_id: Optional[str] = None
+    ground_truth: list[str]
+    metrics: dict[str, float]
+    sampled_responses: list[str] = field(default_factory=list)
+    semantic_ids: list[int] | None = None  # cluster id of each sampled response
+    generation_run_id: str | None = None
     schema_version: int = SCHEMA_VERSION
 
     _version = SCHEMA_VERSION

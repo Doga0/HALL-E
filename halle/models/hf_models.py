@@ -1,11 +1,13 @@
 import logging
-from typing import Optional
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
+logger = logging.getLogger(__name__)
+
+
 class HuggingfaceModel:
-    def __init__(self, model_id: str, quantization: Optional[str] = None, max_new_tokens: int = 256):
+    def __init__(self, model_id: str, quantization: str | None = None, max_new_tokens: int = 256):
         """
         Initializes and loads a Hugging Face chat model (any causal LM with a chat template).
 
@@ -53,7 +55,7 @@ class HuggingfaceModel:
         elif self.quantization == "4bit":
             model_kwargs["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True)
 
-        logging.info("Loading %s with %s", self.model_id, model_kwargs)
+        logger.info("Loading %s with %s", self.model_id, model_kwargs)
         self.model = AutoModelForCausalLM.from_pretrained(self.model_id, **model_kwargs)
 
     def apply_template(self, question: str) -> str:
@@ -83,9 +85,7 @@ class HuggingfaceModel:
         answer = self.tokenizer.decode(output.sequences[0][n_input_tokens:], skip_special_tokens=True).strip()
 
         # output.scores: tuple (len = n_generated) of (bs, vocab) logits for each generated token.
-        transition_scores = self.model.compute_transition_scores(
-            output.sequences, output.scores, normalize_logits=True
-        )
+        transition_scores = self.model.compute_transition_scores(output.sequences, output.scores, normalize_logits=True)
         n_generated = len(output.sequences[0]) - n_input_tokens
         log_likelihoods = [score.item() for score in transition_scores[0][:n_generated]]
 

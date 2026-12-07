@@ -8,9 +8,12 @@ A loader returns a list of ``{"question": str, "answers": List[str]}``. Adding a
         return [{"question": x["q"], "answers": [x["a"]]} for x in raw]
 """
 
-from typing import Callable, Dict, List
+import logging
+from collections.abc import Callable
 
-DATASETS: Dict[str, Callable[[], List[dict]]] = {}
+logger = logging.getLogger(__name__)
+
+DATASETS: dict[str, Callable[[], list[dict]]] = {}
 
 
 def register_dataset(name: str):
@@ -23,12 +26,12 @@ def register_dataset(name: str):
     return decorator
 
 
-def fetch_dataset(name: str) -> List[dict]:
+def fetch_dataset(name: str) -> list[dict]:
     """Loads a registered dataset as a list of {'question': str, 'answers': list of str}."""
     if name not in DATASETS:
         raise ValueError(f"Dataset `{name}` not supported. Choose from {list(DATASETS)}.")
     data = DATASETS[name]()
-    print(f"Successfully loaded {len(data)} samples from {name}.")
+    logger.info("Loaded %d samples from %s.", len(data), name)
     return data
 
 

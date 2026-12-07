@@ -11,9 +11,10 @@ Adding a metric::
         return float(ctx.logits.mean())
 """
 
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence
+from typing import Any
 
 import numpy as np
 import torch
@@ -43,13 +44,13 @@ class AnswerContext:
     layer_num: int = 15
 
     # Filled when a selected metric requires FORWARD.
-    logits: Optional[torch.Tensor] = None  # (seq_len, vocab), float, CPU
-    hidden_states: Dict[int, torch.Tensor] = field(default_factory=dict)  # layer -> (1, seq_len, hidden)
-    attentions: Dict[int, torch.Tensor] = field(default_factory=dict)  # layer -> (1, heads, seq, seq)
+    logits: torch.Tensor | None = None  # (seq_len, vocab), float, CPU
+    hidden_states: dict[int, torch.Tensor] = field(default_factory=dict)  # layer -> (1, seq_len, hidden)
+    attentions: dict[int, torch.Tensor] = field(default_factory=dict)  # layer -> (1, heads, seq, seq)
 
     # Filled when a selected metric requires SAMPLES.
-    sampled_responses: List[str] = field(default_factory=list)
-    sampled_log_likelihoods: List[float] = field(default_factory=list)  # length-normalized
+    sampled_responses: list[str] = field(default_factory=list)
+    sampled_log_likelihoods: list[float] = field(default_factory=list)  # length-normalized
     entailment_model: Any = None
 
     @property
@@ -62,7 +63,7 @@ class AnswerContext:
         return [(self.input_len, len(self.sequence))]
 
     @cached_property
-    def semantic_ids(self) -> List[int]:
+    def semantic_ids(self) -> list[int]:
         from halle.scores.semantic_entropy import get_semantic_ids
 
         return get_semantic_ids(self.sampled_responses, self.entailment_model, strict_entailment=True)
@@ -83,7 +84,7 @@ class AnswerContext:
 class Metric:
     name: str
     fn: Callable[[AnswerContext], float]
-    requires: FrozenSet[str]
+    requires: frozenset[str]
     description: str = ""
 
     def available(self, ctx: AnswerContext) -> bool:
@@ -93,7 +94,7 @@ class Metric:
         return self.fn(ctx)
 
 
-METRICS: Dict[str, Metric] = {}
+METRICS: dict[str, Metric] = {}
 
 
 def register_metric(name: str, requires: Iterable[str] = (), description: str = ""):
@@ -113,7 +114,7 @@ def register_metric(name: str, requires: Iterable[str] = (), description: str = 
     return decorator
 
 
-def get_metrics(names: Optional[Iterable[str]] = None) -> List[Metric]:
+def get_metrics(names: Iterable[str] | None = None) -> list[Metric]:
     """Returns the requested metrics in registration order (all metrics if `names` is None)."""
     # Importing the definitions module populates METRICS.
     import halle.scores.metrics  # noqa: F401
@@ -127,11 +128,11 @@ def get_metrics(names: Optional[Iterable[str]] = None) -> List[Metric]:
     return [m for m in METRICS.values() if m.name in names]
 
 
-def required_inputs(metrics: Iterable[Metric]) -> FrozenSet[str]:
+def required_inputs(metrics: Iterable[Metric]) -> frozenset[str]:
     return frozenset().union(*(m.requires for m in metrics))
 
 
-def compute_metrics(metrics: Iterable[Metric], ctx: AnswerContext) -> Dict[str, float]:
+def compute_metrics(metrics: Iterable[Metric], ctx: AnswerContext) -> dict[str, float]:
     """Runs every metric whose requirements are met by `ctx`; others are skipped."""
     results = {}
     for metric in metrics:

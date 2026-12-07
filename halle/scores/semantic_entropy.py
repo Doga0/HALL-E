@@ -9,7 +9,7 @@ def get_semantic_ids(strings_list, entailment_model, strict_entailment=False, ex
     def are_equivalent(text1, text2):
 
         implication_1 = entailment_model.check_implication(text1, text2, example=example)
-        implication_2 = entailment_model.check_implication(text2, text1, example=example) 
+        implication_2 = entailment_model.check_implication(text2, text1, example=example)
         assert (implication_1 in [0, 1, 2]) and (implication_2 in [0, 1, 2])
 
         if strict_entailment:
@@ -31,7 +31,7 @@ def get_semantic_ids(strings_list, entailment_model, strict_entailment=False, ex
         if semantic_set_ids[i] == -1:
             # If string1 has not been assigned an id, assign it next_id.
             semantic_set_ids[i] = next_id
-            for j in range(i+1, len(strings_list)):
+            for j in range(i + 1, len(strings_list)):
                 # Search through all remaining strings. If they are equivalent to string1, assign them the same id.
                 if are_equivalent(string1, strings_list[j]):
                     semantic_set_ids[j] = next_id
@@ -42,7 +42,7 @@ def get_semantic_ids(strings_list, entailment_model, strict_entailment=False, ex
     return semantic_set_ids
 
 
-def logsumexp_by_id(semantic_ids, log_likelihoods, agg='sum_normalized'):
+def logsumexp_by_id(semantic_ids, log_likelihoods, agg="sum_normalized"):
     """Sum probabilities with the same semantic id.
 
     Log-Sum-Exp because input and output probabilities in log space.
@@ -56,7 +56,7 @@ def logsumexp_by_id(semantic_ids, log_likelihoods, agg='sum_normalized'):
         id_indices = [pos for pos, x in enumerate(semantic_ids) if x == uid]
         # Gather log likelihoods at these indices.
         id_log_likelihoods = [log_likelihoods[i] for i in id_indices]
-        if agg == 'sum_normalized':
+        if agg == "sum_normalized":
             # log_lik_norm = id_log_likelihoods - np.prod(log_likelihoods)
             log_lik_norm = id_log_likelihoods - np.log(np.sum(np.exp(log_likelihoods)))
             logsumexp_value = np.log(np.sum(np.exp(log_lik_norm)))
@@ -90,7 +90,7 @@ def cluster_assignment_entropy(semantic_ids):
 
     n_generations = len(semantic_ids)
     counts = np.bincount(semantic_ids)
-    probabilities = counts/n_generations
+    probabilities = counts / n_generations
     assert np.isclose(probabilities.sum(), 1)
-    entropy = - (probabilities * np.log(probabilities)).sum()
+    entropy = -(probabilities * np.log(probabilities)).sum()
     return entropy

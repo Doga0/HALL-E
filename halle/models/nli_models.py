@@ -1,13 +1,15 @@
-import os
 import logging
+import os
 
 import torch
 import torch.nn.functional as F
-
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+logger = logging.getLogger(__name__)
 
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
 
 class BaseEntailment:
     def save_prediction_cache(self):
@@ -17,8 +19,7 @@ class BaseEntailment:
 class EntailmentDeberta(BaseEntailment):
     def __init__(self):
         self.tokenizer = AutoTokenizer.from_pretrained("microsoft/deberta-v2-xlarge-mnli")
-        self.model = AutoModelForSequenceClassification.from_pretrained(
-            "microsoft/deberta-v2-xlarge-mnli").to(DEVICE)
+        self.model = AutoModelForSequenceClassification.from_pretrained("microsoft/deberta-v2-xlarge-mnli").to(DEVICE)
         self.model.eval()
 
     def check_implication(self, text1, text2, *args, **kwargs):
@@ -31,8 +32,8 @@ class EntailmentDeberta(BaseEntailment):
         # Deberta-mnli returns `neutral` and `entailment` classes at indices 1 and 2.
         largest_index = torch.argmax(F.softmax(logits, dim=1))  # pylint: disable=no-member
         prediction = largest_index.cpu().item()
-        if os.environ.get('DEBERTA_FULL_LOG', False):
-            logging.info('Deberta Input: %s -> %s', text1, text2)
-            logging.info('Deberta Prediction: %s', prediction)
+        if os.environ.get("DEBERTA_FULL_LOG", False):
+            logger.info("Deberta Input: %s -> %s", text1, text2)
+            logger.info("Deberta Prediction: %s", prediction)
 
         return prediction

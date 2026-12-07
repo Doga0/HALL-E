@@ -7,7 +7,6 @@ import subprocess
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
-from typing import List, Optional
 
 import yaml
 
@@ -17,17 +16,17 @@ DEFAULT_DATASETS = ["svamp", "nq_open", "truthful_qa"]
 
 @dataclass
 class RunConfig:
-    models: List[str] = field(default_factory=lambda: list(DEFAULT_MODELS))
-    datasets: List[str] = field(default_factory=lambda: list(DEFAULT_DATASETS))
-    num_samples: Optional[int] = 5  # questions per dataset; None = all
+    models: list[str] = field(default_factory=lambda: list(DEFAULT_MODELS))
+    datasets: list[str] = field(default_factory=lambda: list(DEFAULT_DATASETS))
+    num_samples: int | None = 5  # questions per dataset; None = all
     num_generations: int = 5  # sampled answers per question for semantic entropy
     max_new_tokens: int = 256
     layer: int = 15  # layer used by svd_score / attn_eig
-    quantization: Optional[str] = None  # None, "4bit" or "8bit"
-    metrics: Optional[List[str]] = None  # None = all registered metrics
+    quantization: str | None = None  # None, "4bit" or "8bit"
+    metrics: list[str] | None = None  # None = all registered metrics
     seed: int = 0
     output: str = "dataset/hallucination_dataset.jsonl"  # features (score stage)
-    generations: Optional[str] = None  # answers (generate stage); default: <output>.generations.jsonl
+    generations: str | None = None  # answers (generate stage); default: <output>.generations.jsonl
     resume: bool = True
 
     def __post_init__(self):
@@ -70,7 +69,7 @@ def new_run_id() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
 
 
-def _git_commit() -> Optional[str]:
+def _git_commit() -> str | None:
     try:
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         out = subprocess.run(

@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "halle"
+version = "0.1.0"
+description = "Builds hallucination-detection feature datasets from LLM answers."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.2",
+    "transformers>=4.56",
+    "accelerate>=0.33",
+    "datasets>=2.19",
+    "numpy",
+    "tqdm",
+    "sentencepiece",
+    "protobuf",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+quantization = ["bitsandbytes"]  # --quantization 4bit / 8bit
+bertscore = ["evaluate", "bert-score"]  # halle.scores.calculate_bertscore
+dev = ["pytest>=7", "ruff>=0.6", "pre-commit"]
+
+[project.scripts]
+halle = "halle.pipeline:main"
+
+[tool.setuptools.packages.find]
+include = ["halle*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = ["integration: downloads a tiny model from the Hugging Face Hub"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # import order
+    "B",       # bugbear (mutable defaults, ...)
+    "UP",      # modern syntax
+    "N",       # naming
+]
+ignore = [
+    "N803", "N806",  # math-style names (Z, Sigma, J) in score functions
+    "N812",          # `import torch.nn.functional as F` convention
+]
+
+[tool.ruff.lint.per-file-ignores]
+"halle/scores/__init__.py" = ["F401"]  # re-exports
+"halle/data/__init__.py" = ["F401"]

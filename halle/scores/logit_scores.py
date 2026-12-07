@@ -57,18 +57,17 @@ def logit_entropy(logits, tok_lens, top_k=None):
 
     for i in range(len(logits)):
         i1, i2 = tok_lens[i][0], tok_lens[i][1]
-        
+
         current_logits = logits[i] if torch.is_tensor(logits[i]) else torch.tensor(logits[i])
         # Logits at position t-1 are the distribution over token t.
-        current_logits = current_logits[i1 - 1:i2 - 1].float()
+        current_logits = current_logits[i1 - 1 : i2 - 1].float()
 
         if top_k is None:
-            l = softmax(current_logits)
-            scores.append((-l * torch.log(l + 1e-9)).sum(dim=-1).mean().item())
+            probs = softmax(current_logits)
+            scores.append((-probs * torch.log(probs + 1e-9)).sum(dim=-1).mean().item())
         else:
-            l = current_logits
-            l = softmax(torch.topk(l, top_k, dim=-1).values)
-            scores.append((-l * torch.log(l + 1e-9)).sum(dim=-1).mean().item())
+            probs = softmax(torch.topk(current_logits, top_k, dim=-1).values)
+            scores.append((-probs * torch.log(probs + 1e-9)).sum(dim=-1).mean().item())
 
     return np.stack(scores)
 
@@ -97,20 +96,20 @@ def window_logit_entropy(logits, tok_lens, top_k=None, w=1):
         i1, i2 = tok_lens[i][0], tok_lens[i][1]
         current_logits = logits[i] if torch.is_tensor(logits[i]) else torch.tensor(logits[i])
         # Logits at position t-1 are the distribution over token t.
-        current_logits = current_logits[i1 - 1:i2 - 1].float()
+        current_logits = current_logits[i1 - 1 : i2 - 1].float()
         if top_k is None:
-            l = softmax(current_logits)
+            probs = softmax(current_logits)
         else:
-            l = softmax(torch.topk(current_logits, top_k, 1).values)
+            probs = softmax(torch.topk(current_logits, top_k, 1).values)
 
-        token_entropies = (-l * torch.log(l + 1e-9)).sum(dim=-1)
+        token_entropies = (-probs * torch.log(probs + 1e-9)).sum(dim=-1)
 
         seq_len = token_entropies.size(0)
-        
+
         if seq_len < w:
             scores.append(token_entropies.mean().item())
         else:
-            windows = token_entropies.unfold(0, w, 1) 
+            windows = token_entropies.unfold(0, w, 1)
             max_window_mean = torch.max(windows.mean(dim=1))
             scores.append(max_window_mean.item())
 
@@ -125,13 +124,13 @@ def probability_margin(logits, tok_lens):
     for i in range(len(logits)):
         i1, i2 = tok_lens[i][0], tok_lens[i][1]
         # Logits at position t-1 are the distribution over token t.
-        l = logits[i][i1 - 1:i2 - 1]
+        step_logits = logits[i][i1 - 1 : i2 - 1]
 
-        if l.size(0) == 0:
+        if step_logits.size(0) == 0:
             scores.append(0.0)
             continue
 
-        probs = softmax(l.float())
+        probs = softmax(step_logits.float())
 
         top2_probs = torch.topk(probs, k=2, dim=-1).values
         margins = top2_probs[:, 0] - top2_probs[:, 1]
@@ -140,7 +139,7 @@ def probability_margin(logits, tok_lens):
     return np.stack(scores)
 
 
-def get_lenghthNormalized_entropy(batch_scores, num_tokens):
+def get_length_normalized_entropy(batch_scores, num_tokens):
     seq_entropy = np.zeros(len(num_tokens))
     for ind1, logits in enumerate(batch_scores):
         for ind2, seq_logits in enumerate(logits):
@@ -149,8 +148,8 @@ def get_lenghthNormalized_entropy(batch_scores, num_tokens):
                 seq_entropy[ind2] = seq_entropy[ind2] + np.log(conf.cpu().numpy())
     normalized_entropy = 0
     for ind, entropy in enumerate(seq_entropy):
-        normalized_entropy += entropy/num_tokens[ind]
-    normalized_entropy = -1.0* normalized_entropy/len(num_tokens)
+        normalized_entropy += entropy / num_tokens[ind]
+    normalized_entropy = -1.0 * normalized_entropy / len(num_tokens)
     return normalized_entropy
 
 
@@ -161,7 +160,7 @@ def step_max_logprobs(step_logits):
         step_logits: Sequence of per-step logits from `generate(output_scores=True)`, each (1, vocab).
 
     Returns:
-        List[float]: one value per step; `-mean(...)` equals `get_lenghthNormalized_entropy`.
+        List[float]: one value per step; `-mean(...)` equals `get_length_normalized_entropy`.
     """
     out = []
     for logits in step_logits:

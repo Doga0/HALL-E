@@ -4,6 +4,8 @@ This is the expensive part of the pipeline. Its output contains everything the s
 metrics can be computed later without generating again.
 """
 
+import logging
+
 import numpy as np
 import torch
 from tqdm import tqdm
@@ -13,6 +15,8 @@ from halle.data import fetch_dataset
 from halle.schema import GenerationRecord
 from halle.scores.logit_scores import step_max_logprobs
 from halle.utils.utils import completed_indices
+
+logger = logging.getLogger(__name__)
 
 
 def generate_greedy(llm_wrapper, question):
@@ -68,13 +72,14 @@ def generate_record(llm_wrapper, item, dataset_name, sample_index, num_generatio
     )
 
 
-def generate_dataset(llm_wrapper, dataset_name, save_file, num_generations=5, num_samples=None,
-                     resume=True, seed=0, run_id="adhoc"):
+def generate_dataset(
+    llm_wrapper, dataset_name, save_file, num_generations=5, num_samples=None, resume=True, seed=0, run_id="adhoc"
+):
     """Generates answers for one dataset and appends a GenerationRecord per question to `save_file`.
 
     Question i is generated with seed `seed + i`, so a resumed run equals an uninterrupted one.
     """
-    print(f"Loading Dataset: {dataset_name}...")
+    logger.info("Loading dataset %s", dataset_name)
     dataset = fetch_dataset(dataset_name)
     if num_samples:
         dataset = dataset[:num_samples]
@@ -82,9 +87,9 @@ def generate_dataset(llm_wrapper, dataset_name, save_file, num_generations=5, nu
     done = completed_indices(save_file, llm_wrapper.model_id, dataset_name) if resume else set()
     todo = [i for i in range(len(dataset)) if i not in done]
     if done:
-        print(f"Resuming: {len(dataset) - len(todo)} generations already in {save_file}, skipping them.")
+        logger.info("Resuming: %d generations already in %s, skipping them.", len(dataset) - len(todo), save_file)
 
-    print(f"--- Generating answers for {len(todo)} questions ---")
+    logger.info("Generating answers for %d questions of %s", len(todo), dataset_name)
     for idx in tqdm(todo):
         set_seed(seed + idx)
         record = generate_record(llm_wrapper, dataset[idx], dataset_name, idx, num_generations, run_id)

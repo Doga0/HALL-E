@@ -8,9 +8,9 @@ from halle.scores import (
     cluster_assignment_entropy,
     get_attn_eig_prod,
     get_internal_ngram_overlap,
+    get_length_normalized_entropy,
     get_length_normalized_unique_ngrams,
     get_length_statistics,
-    get_lenghthNormalized_entropy,
     get_semantic_ids,
     get_svd_eval,
     logit_entropy,
@@ -48,6 +48,7 @@ def token_ids():
 
 
 # ----- logit scores -----
+
 
 def test_perplexity_uniform_is_vocab_size(uniform_logits, token_ids):
     assert perplexity(uniform_logits, token_ids, SPAN)[0] == pytest.approx(V, rel=1e-4)
@@ -97,18 +98,19 @@ def test_probability_margin_empty_span(uniform_logits):
 
 def test_length_normalized_entropy():
     uniform_steps = [torch.zeros(1, V) for _ in range(4)]
-    assert get_lenghthNormalized_entropy(uniform_steps, [4]) == pytest.approx(math.log(V), rel=1e-4)
+    assert get_length_normalized_entropy(uniform_steps, [4]) == pytest.approx(math.log(V), rel=1e-4)
     # Steps beyond num_tokens are ignored.
-    assert get_lenghthNormalized_entropy(uniform_steps, [2]) == pytest.approx(math.log(V), rel=1e-4)
+    assert get_length_normalized_entropy(uniform_steps, [2]) == pytest.approx(math.log(V), rel=1e-4)
 
 
 def test_step_max_logprobs_matches_length_normalized_entropy():
     torch.manual_seed(0)
     steps = [torch.randn(1, V) for _ in range(5)]
-    assert -np.mean(step_max_logprobs(steps)) == pytest.approx(get_lenghthNormalized_entropy(steps, [5]), rel=1e-12)
+    assert -np.mean(step_max_logprobs(steps)) == pytest.approx(get_length_normalized_entropy(steps, [5]), rel=1e-12)
 
 
 # ----- internal scores -----
+
 
 def test_attn_eig_identity_attention_is_zero():
     attn = torch.eye(L).expand(1, 4, L, L)  # (batch, heads, L, L)
@@ -131,6 +133,7 @@ def test_svd_score_increases_with_spread():
 
 # ----- text scores -----
 
+
 def test_ngram_scores():
     text = "a b c a b c"  # 3-grams: abc bca cab abc
     assert get_length_normalized_unique_ngrams(text, n=3) == pytest.approx(3 / 4)
@@ -148,6 +151,7 @@ def test_length_statistics():
 
 
 # ----- semantic entropy -----
+
 
 class PrefixEntailment:
     """Two texts entail each other iff their first word matches."""

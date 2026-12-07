@@ -1,12 +1,13 @@
 """Command-line entry point. Runs the generate and/or score stage for every model in the config.
 
-    generate: question -> answers (GenerationRecord, `<output>.generations.jsonl`)   [needs the LLM]
-    score:    answers  -> metrics (Record, `<output>`)                               [LLM only if needed]
-    all:      both, scoring each model right after generating with it (default)
+generate: question -> answers (GenerationRecord, `<output>.generations.jsonl`)   [needs the LLM]
+score:    answers  -> metrics (Record, `<output>`)                               [LLM only if needed]
+all:      both, scoring each model right after generating with it (default)
 """
 
 import argparse
 import gc
+import logging
 import os
 from collections import defaultdict
 
@@ -20,6 +21,8 @@ from halle.models.nli_models import EntailmentDeberta
 from halle.schema import GenerationRecord, read_records
 from halle.scores import MODEL, SAMPLES, get_metrics, required_inputs
 from halle.scoring import score_generations
+
+logger = logging.getLogger(__name__)
 
 STAGES = ("all", "generate", "score")
 
@@ -70,46 +73,61 @@ def create_dataset(config: RunConfig, stage: str = "all"):
 
     run_id = new_run_id()
     log_run(config, run_id, stage)
-    print(f"Run {run_id} [{stage}] (config logged to {config.runs_file})")
+    logger.info("Run %s [%s] (config logged to %s)", run_id, stage, config.runs_file)
 
     entailment_model = None
-    if score and SAMPLES in needs and (config.num_generations > 0 if generate else
-                                       any(g.sampled_responses for gens in existing.values() for g in gens)):
-        print("Loading Entailment Model...")
+    if (
+        score
+        and SAMPLES in needs
+        and (
+            config.num_generations > 0
+            if generate
+            else any(g.sampled_responses for gens in existing.values() for g in gens)
+        )
+    ):
+        logger.info("Loading entailment model")
         entailment_model = EntailmentDeberta()
 
     model_names = config.models if generate else [m for m in config.models if m in existing]
     for model_name in model_names:
         llm_wrapper = None
         if generate or needs_llm_for_scoring:
-            print(f"\n--- Loading model: {model_name} ---")
-            llm_wrapper = init_model(model_name, quantization=config.quantization,
-                                     max_new_tokens=config.max_new_tokens)
+            logger.info("Loading model %s", model_name)
+            llm_wrapper = init_model(model_name, quantization=config.quantization, max_new_tokens=config.max_new_tokens)
 
         if generate:
             for dataset_name in config.datasets:
-                print(f"Generating: {model_name} + {dataset_name}")
+                logger.info("Generating: %s + %s", model_name, dataset_name)
                 generate_dataset(
-                    llm_wrapper, dataset_name, config.generations_file,
-                    num_generations=config.num_generations, num_samples=config.num_samples,
-                    resume=config.resume, seed=config.seed, run_id=run_id,
+                    llm_wrapper,
+                    dataset_name,
+                    config.generations_file,
+                    num_generations=config.num_generations,
+                    num_samples=config.num_samples,
+                    resume=config.resume,
+                    seed=config.seed,
+                    run_id=run_id,
                 )
 
         if score:
             gens = load_generations(config)[model_name] if generate else existing[model_name]
             score_generations(
-                gens, metrics, config.output,
+                gens,
+                metrics,
+                config.output,
                 llm_wrapper=llm_wrapper if needs_llm_for_scoring else None,
-                entailment_model=entailment_model, layer_num=config.layer,
-                resume=config.resume, run_id=run_id,
+                entailment_model=entailment_model,
+                layer_num=config.layer,
+                resume=config.resume,
+                run_id=run_id,
             )
 
         if llm_wrapper is not None:
-            print(f"Releasing {model_name} from memory...")
+            logger.info("Releasing %s from memory", model_name)
             _release(llm_wrapper)
 
     outputs = ([config.generations_file] if generate else []) + ([config.output] if score else [])
-    print(f"\nALL PROCESSES COMPLETED. Output: {', '.join(outputs)}")
+    logger.info("Done. Output: %s", ", ".join(outputs))
 
 
 def parse_args(argv=None):
@@ -118,8 +136,12 @@ def parse_args(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Settings come from --config (if given); flags override them.",
     )
-    parser.add_argument("--stage", choices=STAGES, default="all",
-                        help="generate: answers only; score: metrics from saved answers; all: both (default).")
+    parser.add_argument(
+        "--stage",
+        choices=STAGES,
+        default="all",
+        help="generate: answers only; score: metrics from saved answers; all: both (default).",
+    )
     parser.add_argument("--config", help="YAML config file (see configs/default.yaml).")
     # All overrides default to None so that only flags given explicitly override the config.
     parser.add_argument("--models", nargs="+", help="Hugging Face model IDs.")
@@ -133,19 +155,37 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int)
     parser.add_argument("--output", help="Features JSONL file (score stage).")
     parser.add_argument("--generations", help="Answers JSONL file (default: <output>.generations.jsonl).")
-    parser.add_argument("--no-resume", dest="resume", action="store_const", const=False,
-                        help="Don't skip samples already in the output file.")
+    parser.add_argument(
+        "--no-resume",
+        dest="resume",
+        action="store_const",
+        const=False,
+        help="Don't skip samples already in the output file.",
+    )
     parser.add_argument("--list-metrics", action="store_true", help="List available metrics and exit.")
     parser.add_argument("--list-datasets", action="store_true", help="List available datasets and exit.")
     parser.add_argument("--print-config", action="store_true", help="Print the resolved config and exit.")
+    parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     return parser.parse_args(argv)
 
 
 def build_config(args) -> RunConfig:
     overrides = {
         k: getattr(args, k)
-        for k in ("models", "datasets", "num_samples", "num_generations", "max_new_tokens", "layer",
-                  "quantization", "metrics", "seed", "output", "generations", "resume")
+        for k in (
+            "models",
+            "datasets",
+            "num_samples",
+            "num_generations",
+            "max_new_tokens",
+            "layer",
+            "quantization",
+            "metrics",
+            "seed",
+            "output",
+            "generations",
+            "resume",
+        )
     }
     if args.config:
         return RunConfig.from_yaml(args.config, **overrides)
@@ -154,6 +194,7 @@ def build_config(args) -> RunConfig:
 
 def main(argv=None):
     args = parse_args(argv)
+    logging.basicConfig(level=args.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if args.list_metrics:
         for m in get_metrics():
             print(f"{m.name:<24} requires={sorted(m.requires)!s:<24} {m.description}")

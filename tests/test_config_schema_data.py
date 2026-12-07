@@ -78,8 +78,16 @@ def test_log_run_writes_sidecar(tmp_path):
 
 
 def make_record(**kw):
-    base = dict(run_id="r", model="m", dataset="d", sample_index=0, question="q", response="a",
-                ground_truth=["a"], metrics={"p_true": 0.5})
+    base = dict(
+        run_id="r",
+        model="m",
+        dataset="d",
+        sample_index=0,
+        question="q",
+        response="a",
+        ground_truth=["a"],
+        metrics={"p_true": 0.5},
+    )
     base.update(kw)
     return Record(**base)
 
@@ -97,8 +105,17 @@ def test_record_json_has_version_first_and_omits_missing_semantic_ids():
 
 def test_generation_record_roundtrip(tmp_path):
     gen = GenerationRecord(
-        run_id="r", model="m", dataset="d", sample_index=3, question="q", ground_truth=["a"], response="a",
-        sequence=[1, 2, 3, 4], input_len=3, step_max_logprobs=[-0.1], sampled_responses=["a"],
+        run_id="r",
+        model="m",
+        dataset="d",
+        sample_index=3,
+        question="q",
+        ground_truth=["a"],
+        response="a",
+        sequence=[1, 2, 3, 4],
+        input_len=3,
+        step_max_logprobs=[-0.1],
+        sampled_responses=["a"],
         sampled_log_likelihoods=[-0.2],
     )
     assert gen.answer_token_ids == [4]

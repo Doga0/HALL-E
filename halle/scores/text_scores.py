@@ -28,12 +28,12 @@ def get_length_statistics(token_lengths):
 
 
 def get_length_normalized_unique_ngrams(text, n=3):
-   
+
     tokens = text.split()
     if len(tokens) < n:
-        return 1.0 
+        return 1.0
 
-    ngrams = [tuple(tokens[i:i+n]) for i in range(len(tokens)-n+1)]
+    ngrams = [tuple(tokens[i : i + n]) for i in range(len(tokens) - n + 1)]
     total_ngrams = len(ngrams)
     unique_ngrams = len(set(ngrams))
 
@@ -41,12 +41,12 @@ def get_length_normalized_unique_ngrams(text, n=3):
 
 
 def get_internal_ngram_overlap(text, n=3):
-    
+
     tokens = text.split()
     if len(tokens) < n:
         return 0.0
 
-    ngrams = [tuple(tokens[i:i+n]) for i in range(len(tokens)-n+1)]
+    ngrams = [tuple(tokens[i : i + n]) for i in range(len(tokens) - n + 1)]
     total_ngrams = len(ngrams)
 
     counts = Counter(ngrams)

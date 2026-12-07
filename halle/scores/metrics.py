@@ -47,7 +47,7 @@ def _prob_margin(ctx):
 @register_metric("length_norm_entropy", requires={ANSWER})
 def _length_norm_entropy(ctx):
     """Negative mean log max-probability of the generation steps."""
-    return -float(np.mean(ctx.step_max_logprobs[:ctx.n_answer_tokens]))
+    return -float(np.mean(ctx.step_max_logprobs[: ctx.n_answer_tokens]))
 
 
 # ----- surface statistics -----

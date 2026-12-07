@@ -1,6 +1,8 @@
 import json
 import os
+
 import numpy as np
+
 
 class NpEncoder(json.JSONEncoder):
     def default(self, obj):
@@ -10,7 +12,7 @@ class NpEncoder(json.JSONEncoder):
             return float(obj)
         if isinstance(obj, np.ndarray):
             return obj.tolist()
-        return super(NpEncoder, self).default(obj)
+        return super().default(obj)
 
 
 def completed_indices(save_file, model_name, dataset_name):

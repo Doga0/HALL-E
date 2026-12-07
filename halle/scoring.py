@@ -4,6 +4,8 @@ The LLM is only needed for metrics that require MODEL or FORWARD (one forward pa
 ids, much cheaper than generating). Text and sampling metrics run without it, e.g. on a CPU-only machine.
 """
 
+import logging
+
 import torch
 from tqdm import tqdm
 
@@ -11,11 +13,15 @@ from halle.schema import Record
 from halle.scores import FORWARD, SAMPLES, AnswerContext, compute_metrics, required_inputs
 from halle.utils.utils import completed_indices
 
+logger = logging.getLogger(__name__)
+
 
 def resolve_layer(model, layer_num):
     num_layers = model.config.get_text_config().num_hidden_layers
     if layer_num >= num_layers:
-        print(f"layer_num={layer_num} >= model depth ({num_layers}); using middle layer {num_layers // 2}.")
+        logger.warning(
+            "layer_num=%d >= model depth (%d); using middle layer %d.", layer_num, num_layers, num_layers // 2
+        )
         return num_layers // 2
     return layer_num
 
@@ -26,7 +32,7 @@ def build_context(gen, llm_wrapper=None, entailment_model=None, layer_num=15):
     ctx = AnswerContext(
         question=gen.question,
         answer=gen.response,
-        answer_token_ids=sequence[gen.input_len:],
+        answer_token_ids=sequence[gen.input_len :],
         sequence=sequence,
         input_len=gen.input_len,
         step_max_logprobs=gen.step_max_logprobs,
@@ -60,8 +66,9 @@ def score_generation(gen, metrics, llm_wrapper=None, entailment_model=None, laye
     return ctx, compute_metrics(metrics, ctx)
 
 
-def score_generations(generations, metrics, save_file, llm_wrapper=None, entailment_model=None,
-                      layer_num=15, resume=True, run_id="adhoc"):
+def score_generations(
+    generations, metrics, save_file, llm_wrapper=None, entailment_model=None, layer_num=15, resume=True, run_id="adhoc"
+):
     """Scores GenerationRecords (all of one model) and appends a Record per generation to `save_file`."""
     if not generations:
         return
@@ -73,7 +80,7 @@ def score_generations(generations, metrics, save_file, llm_wrapper=None, entailm
             raise ValueError(f"Generations are from {model_id}, but the loaded model is {llm_wrapper.model_id}.")
         layer_num = resolve_layer(llm_wrapper.model, layer_num)
     if SAMPLES in required_inputs(metrics) and entailment_model is None:
-        print("No entailment model given: sampling metrics are skipped.")
+        logger.warning("No entailment model given: sampling metrics are skipped.")
 
     done = {}
     todo = []
@@ -83,9 +90,9 @@ def score_generations(generations, metrics, save_file, llm_wrapper=None, entailm
         if not resume or gen.sample_index not in done[gen.dataset]:
             todo.append(gen)
     if len(todo) < len(generations):
-        print(f"Resuming: {len(generations) - len(todo)} records already in {save_file}, skipping them.")
+        logger.info("Resuming: %d records already in %s, skipping them.", len(generations) - len(todo), save_file)
 
-    print(f"--- Scoring {len(todo)} generations of {model_id} ---")
+    logger.info("Scoring %d generations of %s", len(todo), model_id)
     for gen in tqdm(todo):
         ctx, results = score_generation(gen, metrics, llm_wrapper, entailment_model, layer_num)
         record = Record(

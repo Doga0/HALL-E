@@ -9,25 +9,28 @@ evaluate a hallucination detector.
 ```bash
 python -m venv .venv
 # Windows: .venv\Scripts\activate   |   Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
+pip install -e .                  # or: pip install -e ".[quantization]" for 4/8-bit loading
 ```
+
+This installs the `halle` command (same as `python -m halle.pipeline`).
 
 A CUDA GPU is strongly recommended. Gated models (Llama, Gemma) require accepting their licence on
 Hugging Face and logging in: `huggingface-cli login` (or `hf auth login`).
 
 ## Usage
 
-Run from the repository root. Settings come from a YAML config; command-line flags override it.
+Settings come from a YAML config; command-line flags override it. `halle` and `python -m halle.pipeline`
+are interchangeable; use `--log-level DEBUG` for more detail.
 
 ```bash
 # Default: 3 models x 3 datasets, 5 questions each, 5 sampled answers per question
-python -m halle.pipeline --config configs/default.yaml
+halle --config configs/default.yaml
 
 # Override some settings
-python -m halle.pipeline --config configs/default.yaml --models Qwen/Qwen3-4B-Instruct-2507 --datasets svamp --num-samples 200 --output dataset/qwen_svamp.jsonl
+halle --config configs/default.yaml --models Qwen/Qwen3-4B-Instruct-2507 --datasets svamp --num-samples 200 --output dataset/qwen_svamp.jsonl
 
 # Check the resolved settings without running
-python -m halle.pipeline --config configs/default.yaml --seed 1 --print-config
+halle --config configs/default.yaml --seed 1 --print-config
 ```
 
 ### Stages
@@ -44,10 +47,10 @@ Because the answers are saved, a new metric can be computed later without genera
 
 ```bash
 # Generate once (GPU)
-python -m halle.pipeline --config configs/default.yaml --stage generate
+halle --config configs/default.yaml --stage generate
 
 # Score later, as often as needed, e.g. only new metrics into a new file
-python -m halle.pipeline --config configs/default.yaml --stage score --metrics my_new_metric --generations dataset/hallucination_dataset.generations.jsonl --output dataset/new_metric.jsonl
+halle --config configs/default.yaml --stage score --metrics my_new_metric --generations dataset/hallucination_dataset.generations.jsonl --output dataset/new_metric.jsonl
 ```
 
 Metrics that only need the text or the sampled answers (`length_norm_entropy`, n-gram scores, `avg_length`,
@@ -184,7 +187,7 @@ Write the score function in the matching `halle/scores/*_scores.py` file, then r
 def _max_token_prob(ctx):
     """Mean max probability of the answer tokens."""
     i1, i2 = ctx.tok_lens[0]
-    return ctx.logits[i1 - 1:i2 - 1].softmax(-1).max(-1).values.mean().item()
+    return ctx.logits[i1 - 1 : i2 - 1].softmax(-1).max(-1).values.mean().item()
 ```
 
 `requires` tells the pipeline what the metric needs; it is skipped for samples where that is missing:
@@ -198,10 +201,15 @@ def _max_token_prob(ctx):
 
 Metrics without `MODEL` / `FORWARD` run without loading the LLM. Add a unit test in `tests/test_scores.py`.
 
-## Tests
+## Development
 
 ```bash
-pip install -r requirements-dev.txt
-pytest                    # all tests
+pip install -e ".[dev]"
+pre-commit install            # runs ruff on every commit
+
+pytest                        # all tests
 pytest -m "not integration"   # skip tests that download a tiny model from the Hub
+ruff check . && ruff format --check .
 ```
+
+CI (`.github/workflows/ci.yml`) runs ruff and the full test suite on every push to `main` and on pull requests.

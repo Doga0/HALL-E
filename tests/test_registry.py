@@ -15,9 +15,19 @@ from halle.scores.registry import (
 )
 
 EXPECTED_ORDER = [
-    "perplexity", "logit_entropy", "window_entropy", "prob_margin", "length_norm_entropy",
-    "ln_norm_unique_ngrams", "ngram_overlap", "svd_score", "attn_eig", "p_true", "avg_length",
-    "semantic_entropy", "cluster_entropy",
+    "perplexity",
+    "logit_entropy",
+    "window_entropy",
+    "prob_margin",
+    "length_norm_entropy",
+    "ln_norm_unique_ngrams",
+    "ngram_overlap",
+    "svd_score",
+    "attn_eig",
+    "p_true",
+    "avg_length",
+    "semantic_entropy",
+    "cluster_entropy",
 ]
 
 
@@ -32,8 +42,12 @@ def isolated_registry(monkeypatch):
 def make_ctx(n_answer=3, forward=False, samples=False):
     seq = torch.arange(5 + n_answer)
     ctx = AnswerContext(
-        question="q", answer="a b c" if n_answer else "", answer_token_ids=seq[5:], sequence=seq,
-        input_len=5, step_max_logprobs=[-1.0] * n_answer,
+        question="q",
+        answer="a b c" if n_answer else "",
+        answer_token_ids=seq[5:],
+        sequence=seq,
+        input_len=5,
+        step_max_logprobs=[-1.0] * n_answer,
     )
     if forward:
         ctx.model = object()
@@ -79,7 +93,9 @@ def test_metrics_with_unmet_requirements_are_skipped(isolated_registry):
 
     assert compute_metrics(metrics, make_ctx()) == {"t_answer": 1.0}
     assert compute_metrics(metrics, make_ctx(forward=True, samples=True)) == {
-        "t_answer": 1.0, "t_forward": 2.0, "t_samples": 3.0,
+        "t_answer": 1.0,
+        "t_forward": 2.0,
+        "t_samples": 3.0,
     }
     assert compute_metrics(metrics, make_ctx(n_answer=0, samples=True)) == {"t_samples": 3.0}
 

@@ -28,12 +28,17 @@ class RunConfig:
     output: str = "dataset/hallucination_dataset.jsonl"  # features (score stage)
     generations: str | None = None  # answers (generate stage); default: <output>.generations.jsonl
     resume: bool = True
+    csv: bool = True  # also write the features as <output>.csv after scoring
 
     def __post_init__(self):
         if self.quantization not in (None, "4bit", "8bit"):
             raise ValueError(f"quantization must be null, '4bit' or '8bit', got {self.quantization!r}.")
         if self.num_samples is not None and self.num_samples <= 0:
             self.num_samples = None
+        if self.output.lower().endswith(".csv"):
+            raise ValueError(
+                "output must be a JSONL file (e.g. results.jsonl); the CSV copy is written next to it automatically."
+            )
         if self.num_generations < 0:
             raise ValueError("num_generations must be >= 0.")
 
@@ -69,6 +74,12 @@ class RunConfig:
         """Sidecar file that logs the config of every run writing to `output`."""
         root, _ = os.path.splitext(self.output)
         return root + ".runs.jsonl"
+
+    @property
+    def csv_file(self) -> str:
+        """CSV copy of the features file (`output`)."""
+        root, _ = os.path.splitext(self.output)
+        return root + ".csv"
 
     @property
     def generations_file(self) -> str:

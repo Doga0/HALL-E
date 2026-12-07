@@ -1,7 +1,9 @@
 """End-to-end tests with a tiny random model from the Hugging Face Hub (needs network on first run)."""
 
+import csv
 import json
 import math
+import os
 
 import pytest
 import torch
@@ -166,6 +168,15 @@ def test_stage_all(tmp_path, use_tiny_model):
     assert len(gens) == len(rows) == 2
     assert {r["run_id"] for r in rows} == {g["run_id"] for g in gens} == {runs[0]["run_id"]}
     assert use_tiny_model == [TINY_MODEL]  # model loaded once for both stages
+    # CSV copy of the features is written automatically
+    with open(cfg.csv_file, encoding="utf-8-sig") as f:
+        assert len(list(csv.DictReader(f))) == len(rows)
+
+
+def test_no_csv(tmp_path, use_tiny_model):
+    cfg = config(tmp_path, csv=False)
+    pl.create_dataset(cfg, "all")
+    assert not os.path.exists(cfg.csv_file)
 
 
 def test_stage_generate_then_score(tmp_path, use_tiny_model):

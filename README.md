@@ -63,13 +63,14 @@ Accepted column names: `question` / `prompt` / `input` for the question and `ans
 
 ### Stages
 
-The pipeline has two stages; `--stage` picks which to run (default `all`):
+The pipeline has two main stages; `--stage` picks which to run (default `all`):
 
 | Stage | Reads | Writes | Needs the LLM |
 | --- | --- | --- | --- |
 | `generate` | dataset | answers: `<output>.generations.jsonl` | yes (expensive part) |
 | `score` | answers | features: `<output>` | only for metrics that need it (see `--list-metrics`) |
 | `all` | dataset | both; each model is loaded once for both stages | yes |
+| `export` | features | CSV copy: `<output>.csv` (also written automatically after scoring) | no |
 
 Because the answers are saved, a new metric can be computed later without generating again:
 
@@ -99,9 +100,10 @@ cheaper than generating.
 | `quantization` / `--quantization` | `null` | `4bit` or `8bit` (needs `bitsandbytes`) |
 | `metrics` / `--metrics` | all | Metrics to compute (`--list-metrics`) |
 | `seed` / `--seed` | `0` | Question *i* is generated with seed `seed + i` |
-| `output` / `--output` | `dataset/hallucination_dataset.jsonl` | Features file (appended to) |
+| `output` / `--output` | `dataset/hallucination_dataset.jsonl` | Features file, JSONL (appended to) |
 | `generations` / `--generations` | `<output>.generations.jsonl` | Answers file (appended to) |
 | `resume` / `--no-resume` | `true` | Skip questions already in the target file for the same model + dataset |
+| `csv` / `--no-csv` | `true` | Also write the features as `<output>.csv` after scoring |
 
 `models`, `datasets` and `num_samples` also select which saved answers the `score` stage reads.
 
@@ -117,7 +119,14 @@ different settings in the same file can always be told apart.
 
 ## Output format
 
-Both files have one JSON object per line, defined in `halle/schema.py`.
+| File | Content |
+| --- | --- |
+| `<output>` (`.jsonl`) | features, one JSON object per line — the main output |
+| `<output>.csv` | the same features as a table, for Excel / pandas |
+| `<output>.generations.jsonl` | the model's answers (input of the score stage) |
+| `<output>.runs.jsonl` | run log |
+
+The JSONL files are defined in `halle/schema.py`.
 
 **Answers** (`GenerationRecord`): `run_id`, `model`, `dataset`, `sample_index`, `question`, `ground_truth`,
 `response` (greedy answer), `sequence` / `input_len` (token ids of prompt + answer), `step_max_logprobs`,
@@ -147,7 +156,20 @@ Both files have one JSON object per line, defined in `halle/schema.py`.
 }
 ```
 
-Read them with `read_records(path, Record)` / `read_records(path, GenerationRecord)`; other schema versions are
+**Features as CSV**: one row per record; the record fields, then one column per metric (empty cell if a metric
+was skipped for that record), then `sampled_responses` and `semantic_ids` as JSON lists. `ground_truth` is joined
+with ` | `, as in question CSV files. The file is UTF-8 with a BOM so Excel shows non-ASCII text correctly:
+
+```python
+import pandas as pd
+
+df = pd.read_csv("dataset/hallucination_dataset.csv")
+```
+
+The CSV is rebuilt from the whole JSONL file after every score run (or with `--stage export`), so it always
+matches it; edit or append to the JSONL file, not the CSV.
+
+Read the JSONL files with `read_records(path, Record)` / `read_records(path, GenerationRecord)`; other schema versions are
 rejected. Files written before versioning (no `schema_version`) or with schema version 1 are not resumed into
 and should be kept separate.
 
@@ -178,6 +200,7 @@ halle/
   scoring.py             # score stage: GenerationRecord -> metrics -> Record
   config.py              # RunConfig (YAML + flags), run log
   schema.py              # GenerationRecord, Record and their schema versions
+  export.py              # features JSONL -> CSV
   data/datasets.py       # dataset registry (@register_dataset)
   data/files.py          # user question files (.jsonl, .json, .csv)
   models/                # LLM wrapper (hf_models.py) and NLI model for semantic clustering

@@ -3,6 +3,7 @@
 generate: question -> answers (GenerationRecord, `<output>.generations.jsonl`)   [needs the LLM]
 score:    answers  -> metrics (Record, `<output>`)                               [LLM only if needed]
 all:      both, scoring each model right after generating with it (default)
+export:   features JSONL -> CSV (`<output>.csv`); also done automatically after scoring
 """
 
 import argparse
@@ -15,6 +16,7 @@ import torch
 
 from halle.config import RunConfig, log_run, new_run_id
 from halle.data import DATASETS
+from halle.export import export_csv
 from halle.generation import generate_dataset
 from halle.models.hf_models import HuggingfaceModel
 from halle.models.nli_models import EntailmentDeberta
@@ -24,7 +26,7 @@ from halle.scoring import score_generations
 
 logger = logging.getLogger(__name__)
 
-STAGES = ("all", "generate", "score")
+STAGES = ("all", "generate", "score", "export")
 
 
 def init_model(model_name, quantization=None, max_new_tokens=256):
@@ -54,9 +56,12 @@ def load_generations(config: RunConfig):
 
 
 def create_dataset(config: RunConfig, stage: str = "all"):
-    """Runs `stage` ('all', 'generate' or 'score') for every model / dataset in `config`."""
+    """Runs `stage` ('all', 'generate', 'score' or 'export') for every model / dataset in `config`."""
     if stage not in STAGES:
         raise ValueError(f"stage must be one of {STAGES}, got {stage!r}.")
+    if stage == "export":
+        write_csv(config)
+        return
     config.check_runnable()
     metrics = get_metrics(config.metrics)  # validates names before loading any model
 
@@ -125,7 +130,15 @@ def create_dataset(config: RunConfig, stage: str = "all"):
             _release(llm_wrapper)
 
     outputs = ([config.generations_file] if generate else []) + ([config.output] if score else [])
+    if score and config.csv and os.path.exists(config.output):
+        write_csv(config)
+        outputs.append(config.csv_file)
     logger.info("Done. Output: %s", ", ".join(outputs))
+
+
+def write_csv(config: RunConfig) -> None:
+    n = export_csv(config.output, config.csv_file)
+    logger.info("Wrote %d rows to %s", n, config.csv_file)
 
 
 def parse_args(argv=None):
@@ -138,7 +151,8 @@ def parse_args(argv=None):
         "--stage",
         choices=STAGES,
         default="all",
-        help="generate: answers only; score: metrics from saved answers; all: both (default).",
+        help="generate: answers only; score: metrics from saved answers; all: both (default); "
+        "export: features JSONL -> CSV only.",
     )
     parser.add_argument("--config", help="YAML config file (see configs/example.yaml).")
     # All overrides default to None so that only flags given explicitly override the config.
@@ -166,6 +180,9 @@ def parse_args(argv=None):
         const=False,
         help="Don't skip samples already in the output file.",
     )
+    parser.add_argument(
+        "--no-csv", dest="csv", action="store_const", const=False, help="Don't write the CSV copy of the features."
+    )
     parser.add_argument("--list-metrics", action="store_true", help="List available metrics and exit.")
     parser.add_argument("--list-datasets", action="store_true", help="List available datasets and exit.")
     parser.add_argument("--print-config", action="store_true", help="Print the resolved config and exit.")
@@ -189,6 +206,7 @@ def build_config(args) -> RunConfig:
             "output",
             "generations",
             "resume",
+            "csv",
         )
     }
     if args.config:
@@ -208,13 +226,16 @@ def main(argv=None):
             print(f"{name:<16} {(loader.__doc__ or '').strip()}")
         print("\nOr pass your own question file (.jsonl, .json, .csv); see the README.")
         return
-    config = build_config(args)
-    if args.print_config:
-        print(config.to_yaml(), end="")
-        return
     try:
+        config = build_config(args)
+        if args.print_config:
+            print(config.to_yaml(), end="")
+            return
+        if args.stage == "export":  # only converts an existing file
+            write_csv(config)
+            return
         config.check_runnable()
-    except ValueError as e:
+    except (ValueError, FileNotFoundError) as e:  # user errors: short message instead of a traceback
         raise SystemExit(f"error: {e}") from None
     create_dataset(config, args.stage)
 

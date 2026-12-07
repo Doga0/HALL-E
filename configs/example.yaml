@@ -21,3 +21,4 @@ seed: 0
 output: dataset/hallucination_dataset.jsonl   # features (score stage)
 generations: null       # answers (generate stage); null = <output>.generations.jsonl
 resume: true
+csv: true               # also write the features as <output>.csv (for Excel / pandas)

@@ -10,6 +10,7 @@ import halle.generation as generation
 import halle.pipeline as pl
 import halle.scoring as scoring
 from halle.config import RunConfig
+from halle.data import fetch_dataset
 from halle.schema import SCHEMA_VERSION, GenerationRecord, Record, read_records
 from halle.scores import get_metrics
 
@@ -203,6 +204,33 @@ def test_new_metric_on_existing_generations(tmp_path, use_tiny_model):
     pl.create_dataset(rescored, "score")
     assert read(cfg.generations_file) == gens_before
     assert [list(r["metrics"]) for r in read(rescored.output)] == [["perplexity"]] * 2
+
+
+def test_model_from_local_directory(llm, tmp_path):
+    """A user's own model saved with save_pretrained can be tested by path."""
+    local = tmp_path / "my-model"
+    llm.model.save_pretrained(local)
+    llm.tokenizer.save_pretrained(local)
+    local_llm = pl.init_model(str(local), max_new_tokens=8)
+
+    path = tmp_path / "gen.jsonl"
+    generate(local_llm, path, num_samples=1, num_generations=0)
+    gen = read_records(str(path), GenerationRecord)[0]
+    assert gen.model == str(local)
+    assert gen.response == generation.generate_greedy(llm, gen.question)[0]  # same weights, same answer
+
+
+def test_question_file_end_to_end(tmp_path, use_tiny_model, monkeypatch):
+    monkeypatch.setattr(generation, "fetch_dataset", fetch_dataset)  # the real loader, not the fake dataset
+    questions = tmp_path / "my_questions.csv"
+    questions.write_text("question,answers\nWhat is 2+2?,4 | four\nName a color.,\n", encoding="utf-8")
+    cfg = config(tmp_path, datasets=[str(questions)], num_samples=None)
+    pl.create_dataset(cfg, "all")
+
+    rows = read(cfg.output)
+    assert [r["question"] for r in rows] == ["What is 2+2?", "Name a color."]
+    assert [r["ground_truth"] for r in rows] == [["4", "four"], []]
+    assert {r["dataset"] for r in rows} == {str(questions)}
 
 
 def test_score_stage_without_generations_fails(tmp_path):

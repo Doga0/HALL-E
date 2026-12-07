@@ -5,7 +5,7 @@ import pytest
 import halle.data.datasets as ds
 from halle.config import RunConfig, log_run, new_run_id
 from halle.data import DATASETS, fetch_dataset, register_dataset
-from halle.pipeline import build_config, parse_args
+from halle.pipeline import build_config, create_dataset, main, parse_args
 from halle.schema import GENERATION_SCHEMA_VERSION, SCHEMA_VERSION, GenerationRecord, Record, read_records
 from halle.utils.utils import completed_indices
 
@@ -38,7 +38,36 @@ def test_cli_flags_override_yaml(tmp_path):
 def test_cli_without_yaml_uses_defaults():
     cfg = build_config(parse_args(["--num-samples", "0"]))
     assert cfg.num_samples is None  # 0 = all
-    assert cfg.models == RunConfig().models
+    assert cfg.datasets == RunConfig().datasets
+
+
+def test_no_builtin_models():
+    assert RunConfig().models == []
+
+
+def test_models_are_required(tmp_path):
+    with pytest.raises(ValueError, match="No models given"):
+        create_dataset(RunConfig(output=str(tmp_path / "out.jsonl")))
+    assert not (tmp_path / "out.runs.jsonl").exists()  # fails before anything is written or loaded
+
+
+def test_cli_without_models_exits_with_message(tmp_path):
+    with pytest.raises(SystemExit, match="No models given"):
+        main(["--output", str(tmp_path / "out.jsonl")])
+
+
+def test_cli_models_from_flag_or_yaml(tmp_path):
+    assert build_config(parse_args(["--models", "org/a", "./local/b"])).models == ["org/a", "./local/b"]
+    path = write_yaml(tmp_path, "models: [org/c]\n")
+    assert build_config(parse_args(["--config", path])).models == ["org/c"]
+    assert build_config(parse_args(["--config", path, "--models", "org/d"])).models == ["org/d"]
+
+
+def test_example_config_loads_and_needs_models():
+    cfg = RunConfig.from_yaml("configs/example.yaml")
+    assert cfg.models == []
+    with pytest.raises(ValueError, match="No models given"):
+        cfg.check_runnable()
 
 
 def test_invalid_quantization():
@@ -164,7 +193,7 @@ def test_builtin_datasets_registered():
 
 
 def test_unknown_dataset():
-    with pytest.raises(ValueError, match="not supported"):
+    with pytest.raises(ValueError, match="unknown dataset `nope`"):
         fetch_dataset("nope")
 
 

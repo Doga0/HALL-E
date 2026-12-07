@@ -1,7 +1,7 @@
 # HALL-E
 
-Builds a hallucination-detection feature dataset: for each question it generates an answer with an
-instruction-tuned LLM and records uncertainty / internal-state scores that can later be used to train or
+Builds a hallucination-detection feature dataset: for each question it generates an answer with the
+instruction-tuned LLM(s) **you choose** and records uncertainty / internal-state scores that can later be used to train or
 evaluate a hallucination detector.
 
 ## Installation
@@ -14,24 +14,52 @@ pip install -e .                  # or: pip install -e ".[quantization]" for 4/8
 
 This installs the `halle` command (same as `python -m halle.pipeline`).
 
-A CUDA GPU is strongly recommended. Gated models (Llama, Gemma) require accepting their licence on
+A CUDA GPU is strongly recommended. Gated models (e.g. Llama, Gemma) require accepting their licence on
 Hugging Face and logging in: `huggingface-cli login` (or `hf auth login`).
 
 ## Usage
+
+You choose which models to test; there is no built-in model list. Any chat (instruction-tuned) causal LM
+works: a Hugging Face model ID or a local directory with a model saved by `save_pretrained`, e.g. your own
+fine-tune. Several models can be given at once; they are processed one after another.
 
 Settings come from a YAML config; command-line flags override it. `halle` and `python -m halle.pipeline`
 are interchangeable; use `--log-level DEBUG` for more detail.
 
 ```bash
-# Default: 3 models x 3 datasets, 5 questions each, 5 sampled answers per question
-halle --config configs/default.yaml
+# Quick run: one model, all datasets, 5 questions each
+halle --models Qwen/Qwen3-4B-Instruct-2507
 
-# Override some settings
-halle --config configs/default.yaml --models Qwen/Qwen3-4B-Instruct-2507 --datasets svamp --num-samples 200 --output dataset/qwen_svamp.jsonl
+# Your own models (Hub IDs and local paths can be mixed)
+halle --models mistralai/Mistral-7B-Instruct-v0.3 ./checkpoints/my-finetuned-chat --datasets svamp --num-samples 200
+
+# Your own questions instead of (or together with) the built-in datasets
+halle --models Qwen/Qwen3-4B-Instruct-2507 --datasets examples/questions.jsonl svamp
+
+# Reusable config: copy the example, fill in `models`, run it
+cp configs/example.yaml configs/my_run.yaml
+halle --config configs/my_run.yaml
 
 # Check the resolved settings without running
-halle --config configs/default.yaml --seed 1 --print-config
+halle --config configs/my_run.yaml --seed 1 --print-config
 ```
+
+### Your own questions
+
+Next to the built-in datasets (`halle --list-datasets`), `datasets` accepts paths of your own question files.
+Each row needs a question; reference answers are optional and are only stored as `ground_truth` for labelling
+later.
+
+| Format | Example |
+| --- | --- |
+| `.jsonl` | one object per line: `{"question": "How many moons does Mars have?", "answers": ["2", "two"]}` |
+| `.json` | a list of such objects |
+| `.csv` | columns `question,answers`; several answers in one cell separated by ` \| `: `2 \| two` |
+
+Accepted column names: `question` / `prompt` / `input` for the question and `answers` / `answer` /
+`ground_truth` / `reference` for the answers (a list or a single string). See `examples/questions.jsonl` and
+`examples/questions.csv`. Files are checked before any model is loaded; records use the path as their
+`dataset` value, so resuming works per file.
 
 ### Stages
 
@@ -47,10 +75,10 @@ Because the answers are saved, a new metric can be computed later without genera
 
 ```bash
 # Generate once (GPU)
-halle --config configs/default.yaml --stage generate
+halle --config configs/my_run.yaml --stage generate
 
 # Score later, as often as needed, e.g. only new metrics into a new file
-halle --config configs/default.yaml --stage score --metrics my_new_metric --generations dataset/hallucination_dataset.generations.jsonl --output dataset/new_metric.jsonl
+halle --config configs/my_run.yaml --stage score --metrics my_new_metric --generations dataset/hallucination_dataset.generations.jsonl --output dataset/new_metric.jsonl
 ```
 
 Metrics that only need the text or the sampled answers (`length_norm_entropy`, n-gram scores, `avg_length`,
@@ -62,8 +90,8 @@ cheaper than generating.
 
 | Config key / flag | Default | Description |
 | --- | --- | --- |
-| `models` / `--models` | Qwen3-4B, Llama-3.2-3B, Gemma-3-1B | Hugging Face model IDs (any chat model) |
-| `datasets` / `--datasets` | `svamp nq_open truthful_qa` | Datasets (`--list-datasets`) |
+| `models` / `--models` | **required** | Models to test: Hugging Face IDs or local paths of chat models |
+| `datasets` / `--datasets` | `svamp nq_open truthful_qa` | Built-in datasets (`--list-datasets`) and/or question files |
 | `num_samples` / `--num-samples` | `5` | Questions per dataset (`null` / `0` = all) |
 | `num_generations` / `--num-generations` | `5` | Sampled answers used for semantic entropy |
 | `max_new_tokens` / `--max-new-tokens` | `256` | Generation length limit |
@@ -151,6 +179,7 @@ halle/
   config.py              # RunConfig (YAML + flags), run log
   schema.py              # GenerationRecord, Record and their schema versions
   data/datasets.py       # dataset registry (@register_dataset)
+  data/files.py          # user question files (.jsonl, .json, .csv)
   models/                # LLM wrapper (hf_models.py) and NLI model for semantic clustering
   scores/
     registry.py          # AnswerContext, @register_metric, compute_metrics
@@ -162,13 +191,15 @@ halle/
     semantic_entropy.py
     reference_scores.py  # uses ground truth -> not a detector feature
   utils/utils.py
-configs/default.yaml
+configs/example.yaml     # template run config
+examples/                # example question files (.jsonl, .csv)
 tests/
 ```
 
 ## Adding a dataset
 
-Register a loader in `halle/data/datasets.py`; it becomes available to `--datasets` and the config:
+For a fixed question set, a question file (see [Your own questions](#your-own-questions)) is enough. To load
+from the Hugging Face Hub or convert another format in code, register a loader in `halle/data/datasets.py`; it becomes available to `--datasets` and the config:
 
 ```python
 @register_dataset("my_dataset")

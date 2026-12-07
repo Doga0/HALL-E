@@ -57,10 +57,8 @@ def create_dataset(config: RunConfig, stage: str = "all"):
     """Runs `stage` ('all', 'generate' or 'score') for every model / dataset in `config`."""
     if stage not in STAGES:
         raise ValueError(f"stage must be one of {STAGES}, got {stage!r}.")
+    config.check_runnable()
     metrics = get_metrics(config.metrics)  # validates names before loading any model
-    unknown = [d for d in config.datasets if d not in DATASETS]
-    if unknown:
-        raise ValueError(f"Unknown datasets {unknown}. Available: {list(DATASETS)}")
 
     for path in (config.output, config.generations_file):
         if os.path.dirname(path):
@@ -142,10 +140,16 @@ def parse_args(argv=None):
         default="all",
         help="generate: answers only; score: metrics from saved answers; all: both (default).",
     )
-    parser.add_argument("--config", help="YAML config file (see configs/default.yaml).")
+    parser.add_argument("--config", help="YAML config file (see configs/example.yaml).")
     # All overrides default to None so that only flags given explicitly override the config.
-    parser.add_argument("--models", nargs="+", help="Hugging Face model IDs.")
-    parser.add_argument("--datasets", nargs="+", help=f"Datasets: {', '.join(DATASETS)}.")
+    parser.add_argument(
+        "--models", nargs="+", help="Models to test (required): Hugging Face IDs or local paths of chat models."
+    )
+    parser.add_argument(
+        "--datasets",
+        nargs="+",
+        help=f"Built-in datasets ({', '.join(DATASETS)}) and/or your own question files (.jsonl, .json, .csv).",
+    )
     parser.add_argument("--num-samples", type=int, help="Questions per dataset (0 = all).")
     parser.add_argument("--num-generations", type=int, help="Sampled answers for semantic entropy.")
     parser.add_argument("--max-new-tokens", type=int)
@@ -202,11 +206,16 @@ def main(argv=None):
     if args.list_datasets:
         for name, loader in DATASETS.items():
             print(f"{name:<16} {(loader.__doc__ or '').strip()}")
+        print("\nOr pass your own question file (.jsonl, .json, .csv); see the README.")
         return
     config = build_config(args)
     if args.print_config:
         print(config.to_yaml(), end="")
         return
+    try:
+        config.check_runnable()
+    except ValueError as e:
+        raise SystemExit(f"error: {e}") from None
     create_dataset(config, args.stage)
 
 

@@ -10,13 +10,13 @@ from datetime import datetime, timezone
 
 import yaml
 
-DEFAULT_MODELS = ["Qwen/Qwen3-4B-Instruct-2507", "meta-llama/Llama-3.2-3B-Instruct", "google/gemma-3-1b-it"]
 DEFAULT_DATASETS = ["svamp", "nq_open", "truthful_qa"]
 
 
 @dataclass
 class RunConfig:
-    models: list[str] = field(default_factory=lambda: list(DEFAULT_MODELS))
+    # Models to test: Hugging Face IDs or local paths of chat models. Required, chosen by the user.
+    models: list[str] = field(default_factory=list)
     datasets: list[str] = field(default_factory=lambda: list(DEFAULT_DATASETS))
     num_samples: int | None = 5  # questions per dataset; None = all
     num_generations: int = 5  # sampled answers per question for semantic entropy
@@ -36,6 +36,19 @@ class RunConfig:
             self.num_samples = None
         if self.num_generations < 0:
             raise ValueError("num_generations must be >= 0.")
+
+    def check_runnable(self) -> None:
+        """Raises ValueError if the config can't be run (checked before any model is loaded)."""
+        from halle.data import check_datasets
+
+        if not self.models:
+            raise ValueError(
+                "No models given. Choose the model(s) to test with --models (Hugging Face IDs or local paths), "
+                "e.g. --models Qwen/Qwen3-4B-Instruct-2507, or set `models:` in the config file."
+            )
+        if not self.datasets:
+            raise ValueError("No datasets given.")
+        check_datasets(self.datasets)
 
     @classmethod
     def from_yaml(cls, path: str, **overrides) -> "RunConfig":

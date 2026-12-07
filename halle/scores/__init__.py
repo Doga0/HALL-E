@@ -6,6 +6,7 @@ from halle.scores.logit_scores import (
     window_logit_entropy,
     probability_margin,
     get_lenghthNormalized_entropy,
+    step_max_logprobs,
 )
 from halle.scores.internal_scores import (
     centered_svd_val,
@@ -33,6 +34,7 @@ from halle.scores.registry import (
     ANSWER,
     FORWARD,
     METRICS,
+    MODEL,
     SAMPLES,
     AnswerContext,
     Metric,

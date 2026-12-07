@@ -5,6 +5,7 @@ from halle.scores import registry
 from halle.scores.registry import (
     ANSWER,
     FORWARD,
+    MODEL,
     SAMPLES,
     AnswerContext,
     compute_metrics,
@@ -32,9 +33,10 @@ def make_ctx(n_answer=3, forward=False, samples=False):
     seq = torch.arange(5 + n_answer)
     ctx = AnswerContext(
         question="q", answer="a b c" if n_answer else "", answer_token_ids=seq[5:], sequence=seq,
-        input_len=5, gen_scores=[torch.zeros(1, 10)] * n_answer,
+        input_len=5, step_max_logprobs=[-1.0] * n_answer,
     )
     if forward:
+        ctx.model = object()
         ctx.logits = torch.zeros(len(seq), 10)
     if samples:
         ctx.sampled_responses = ["x", "y"]
@@ -58,7 +60,7 @@ def test_get_metrics_rejects_unknown_names():
 
 def test_forward_implies_answer(isolated_registry):
     register_metric("needs_forward", requires={FORWARD})(lambda ctx: 1.0)
-    assert isolated_registry["needs_forward"].requires == {FORWARD, ANSWER}
+    assert isolated_registry["needs_forward"].requires == {FORWARD, ANSWER, MODEL}
 
 
 def test_duplicate_and_unknown_requirement_rejected(isolated_registry):
@@ -84,4 +86,11 @@ def test_metrics_with_unmet_requirements_are_skipped(isolated_registry):
 
 def test_required_inputs():
     assert required_inputs(get_metrics(["ngram_overlap"])) == {ANSWER}
-    assert required_inputs(get_metrics(["perplexity", "semantic_entropy"])) == {ANSWER, FORWARD, SAMPLES}
+    assert required_inputs(get_metrics(["p_true"])) == {ANSWER, MODEL}
+    assert required_inputs(get_metrics(["perplexity", "semantic_entropy"])) == {ANSWER, MODEL, FORWARD, SAMPLES}
+
+
+def test_length_norm_entropy_uses_step_logprobs():
+    ctx = make_ctx()
+    ctx.step_max_logprobs = [-1.0, -2.0, -3.0]
+    assert compute_metrics(get_metrics(["length_norm_entropy"]), ctx) == {"length_norm_entropy": 2.0}

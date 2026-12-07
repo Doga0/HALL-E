@@ -152,3 +152,19 @@ def get_lenghthNormalized_entropy(batch_scores, num_tokens):
         normalized_entropy += entropy/num_tokens[ind]
     normalized_entropy = -1.0* normalized_entropy/len(num_tokens)
     return normalized_entropy
+
+
+def step_max_logprobs(step_logits):
+    """Log max-probability of each generation step (input of `length_norm_entropy`).
+
+    Args:
+        step_logits: Sequence of per-step logits from `generate(output_scores=True)`, each (1, vocab).
+
+    Returns:
+        List[float]: one value per step; `-mean(...)` equals `get_lenghthNormalized_entropy`.
+    """
+    out = []
+    for logits in step_logits:
+        conf, _ = torch.max(logits[0].float().softmax(0), dim=0)
+        out.append(float(np.log(conf.cpu().numpy())))
+    return out

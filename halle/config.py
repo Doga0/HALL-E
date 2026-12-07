@@ -26,7 +26,8 @@ class RunConfig:
     quantization: Optional[str] = None  # None, "4bit" or "8bit"
     metrics: Optional[List[str]] = None  # None = all registered metrics
     seed: int = 0
-    output: str = "dataset/hallucination_dataset.jsonl"
+    output: str = "dataset/hallucination_dataset.jsonl"  # features (score stage)
+    generations: Optional[str] = None  # answers (generate stage); default: <output>.generations.jsonl
     resume: bool = True
 
     def __post_init__(self):
@@ -57,6 +58,13 @@ class RunConfig:
         root, _ = os.path.splitext(self.output)
         return root + ".runs.jsonl"
 
+    @property
+    def generations_file(self) -> str:
+        if self.generations:
+            return self.generations
+        root, _ = os.path.splitext(self.output)
+        return root + ".generations.jsonl"
+
 
 def new_run_id() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
@@ -77,13 +85,14 @@ def _git_commit() -> Optional[str]:
         return None
 
 
-def log_run(config: RunConfig, run_id: str) -> None:
+def log_run(config: RunConfig, run_id: str, stage: str = "all") -> None:
     """Appends the run's config and environment to `config.runs_file`."""
     import torch
     import transformers
 
     entry = {
         "run_id": run_id,
+        "stage": stage,
         "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "config": asdict(config),
         "environment": {

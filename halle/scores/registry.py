@@ -1,8 +1,8 @@
 """Metric registry.
 
 A metric is a function ``fn(ctx: AnswerContext) -> float`` registered with :func:`register_metric`.
-The pipeline runs every selected metric on each sample and only computes the expensive inputs
-(forward pass, sampled answers) that the selected metrics require.
+The score stage runs every selected metric on each generated answer and only loads / computes the
+expensive inputs (the LLM, its forward pass, the entailment model) that the selected metrics require.
 
 Adding a metric::
 
@@ -20,10 +20,11 @@ import torch
 
 # Requirements a metric can declare.
 ANSWER = "answer"  # The greedy answer has at least one token.
-FORWARD = "forward"  # Logits / hidden states / attentions of [prompt + answer] (implies ANSWER).
+MODEL = "model"  # The LLM itself (ctx.model / ctx.tokenizer), e.g. to ask it questions.
+FORWARD = "forward"  # Logits / hidden states / attentions of [prompt + answer] (implies ANSWER, MODEL).
 SAMPLES = "samples"  # Sampled answers, their log-likelihoods and an entailment model.
 
-ALL_REQUIREMENTS = frozenset({ANSWER, FORWARD, SAMPLES})
+ALL_REQUIREMENTS = frozenset({ANSWER, MODEL, FORWARD, SAMPLES})
 
 
 @dataclass
@@ -35,7 +36,7 @@ class AnswerContext:
     answer_token_ids: torch.Tensor  # (n_answer_tokens,)
     sequence: torch.Tensor  # (input_len + n_answer_tokens,) prompt + answer token ids, on CPU
     input_len: int
-    gen_scores: Sequence[torch.Tensor]  # per-step logits from generate(), each (1, vocab), on CPU
+    step_max_logprobs: Sequence[float]  # log max-probability of each greedy generation step
     model: Any = None
     tokenizer: Any = None
     device: Any = None
@@ -69,6 +70,8 @@ class AnswerContext:
     def has(self, requirement: str) -> bool:
         if requirement == ANSWER:
             return self.n_answer_tokens > 0
+        if requirement == MODEL:
+            return self.model is not None
         if requirement == FORWARD:
             return self.logits is not None
         if requirement == SAMPLES:
@@ -99,7 +102,7 @@ def register_metric(name: str, requires: Iterable[str] = (), description: str = 
     if unknown:
         raise ValueError(f"Unknown requirements {sorted(unknown)} for metric `{name}`.")
     if FORWARD in requires:
-        requires = requires | {ANSWER}
+        requires = requires | {ANSWER, MODEL}
 
     def decorator(fn):
         if name in METRICS:

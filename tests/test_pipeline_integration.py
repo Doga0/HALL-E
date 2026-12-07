@@ -5,9 +5,11 @@ import math
 import pytest
 import torch
 
+import halle.generation as generation
 import halle.pipeline as pl
+import halle.scoring as scoring
 from halle.config import RunConfig
-from halle.schema import SCHEMA_VERSION, Record
+from halle.schema import SCHEMA_VERSION, GenerationRecord, Record, read_records
 from halle.scores import get_metrics
 
 pytestmark = pytest.mark.integration
@@ -28,93 +30,170 @@ def llm():
 @pytest.fixture(autouse=True)
 def fake_dataset(monkeypatch):
     questions = [{"question": f"What is {i}+{i}?", "answers": [str(2 * i)]} for i in range(3)]
-    monkeypatch.setattr(pl, "fetch_dataset", lambda name: questions)
+    monkeypatch.setattr(generation, "fetch_dataset", lambda name: questions)
+
+
+@pytest.fixture
+def use_tiny_model(llm, monkeypatch):
+    """Makes create_dataset use the already-loaded tiny model and the fake entailment model."""
+    loads = []
+
+    def init_model(name, **kwargs):
+        loads.append(name)
+        return llm
+
+    monkeypatch.setattr(pl, "init_model", init_model)
+    monkeypatch.setattr(pl, "EntailmentDeberta", FakeEntailment)
+    return loads
 
 
 def read(path):
     return [json.loads(line) for line in open(path, encoding="utf-8")]
 
 
-def run(llm, out, **kw):
-    args = dict(num_generations=2, num_samples=3, save_file=str(out))
+def generate(llm, path, **kw):
+    args = dict(num_generations=2, num_samples=3)
     args.update(kw)
-    pl.compute_scores(llm, "svamp", FakeEntailment(), **args)
+    generation.generate_dataset(llm, "svamp", str(path), **args)
 
 
-def test_all_metrics_written(llm, tmp_path):
-    out = tmp_path / "out.jsonl"
-    pl.compute_scores(llm, "svamp", FakeEntailment(), num_generations=3, num_samples=2, save_file=str(out))
-
-    rows = read(out)
-    assert len(rows) == 2
-    for i, row in enumerate(rows):
-        assert row["schema_version"] == SCHEMA_VERSION and row["sample_index"] == i
-        Record.from_json(json.dumps(row))  # matches the schema
-        assert row["model"] == TINY_MODEL and row["dataset"] == "svamp"
-        assert len(row["sampled_responses"]) == 3
-        assert len(row["semantic_ids"]) == 3
-        assert list(row["metrics"]) == [m.name for m in get_metrics()]
-        assert all(math.isfinite(v) for v in row["metrics"].values())
+def config(tmp_path, **kw):
+    args = dict(models=[TINY_MODEL], datasets=["svamp"], num_samples=2, num_generations=2,
+                output=str(tmp_path / "out" / "data.jsonl"))
+    args.update(kw)
+    return RunConfig(**args)
 
 
-def test_resume_skips_done_samples(llm, tmp_path):
-    out = str(tmp_path / "out.jsonl")
-    pl.compute_scores(llm, "svamp", FakeEntailment(), num_generations=0, num_samples=2, save_file=out)
-    pl.compute_scores(llm, "svamp", FakeEntailment(), num_generations=0, num_samples=3, save_file=out)
-    assert [r["question"] for r in read(out)] == ["What is 0+0?", "What is 1+1?", "What is 2+2?"]
+# ----- generate stage -----
 
 
-def test_resumed_run_equals_uninterrupted_run(llm, tmp_path):
+def test_generation_records(llm, tmp_path):
+    path = tmp_path / "gen.jsonl"
+    generate(llm, path)
+    gens = read_records(str(path), GenerationRecord)
+    assert [g.sample_index for g in gens] == [0, 1, 2]
+    for g in gens:
+        assert len(g.sampled_responses) == len(g.sampled_log_likelihoods) == 2
+        assert len(g.answer_token_ids) == len(g.step_max_logprobs) > 0
+        assert llm.tokenizer.decode(g.answer_token_ids, skip_special_tokens=True).strip() == g.response
+
+
+def test_resumed_generation_equals_uninterrupted(llm, tmp_path):
     """Per-sample seeding: stopping and resuming must not change any sampled answer."""
     full, resumed = tmp_path / "full.jsonl", tmp_path / "resumed.jsonl"
-    run(llm, full, seed=1)
-    run(llm, resumed, seed=1, num_samples=1)
-    run(llm, resumed, seed=1)
-
-    def strip(rows):
-        return [{k: v for k, v in r.items() if k != "run_id"} for r in rows]
-
-    assert strip(read(full)) == strip(read(resumed))
+    generate(llm, full, seed=1)
+    generate(llm, resumed, seed=1, num_samples=1)
+    generate(llm, resumed, seed=1)
+    assert read(full) == read(resumed)
 
 
-def test_seed_changes_samples(llm, tmp_path):
-    run(llm, tmp_path / "a.jsonl", seed=1, num_generations=4)
-    run(llm, tmp_path / "b.jsonl", seed=2, num_generations=4)
+def test_seed_changes_samples_only(llm, tmp_path):
+    generate(llm, tmp_path / "a.jsonl", seed=1, num_generations=4)
+    generate(llm, tmp_path / "b.jsonl", seed=2, num_generations=4)
     a, b = read(tmp_path / "a.jsonl"), read(tmp_path / "b.jsonl")
     assert [r["response"] for r in a] == [r["response"] for r in b]  # greedy answer is seed-independent
     assert [r["sampled_responses"] for r in a] != [r["sampled_responses"] for r in b]
 
 
-def test_create_dataset_logs_run(llm, tmp_path, monkeypatch):
-    monkeypatch.setattr(pl, "init_model", lambda *a, **k: llm)
-    monkeypatch.setattr(pl, "EntailmentDeberta", FakeEntailment)
-    cfg = RunConfig(models=[TINY_MODEL], datasets=["svamp"], num_samples=2, num_generations=2,
-                    output=str(tmp_path / "out" / "data.jsonl"))
-    pl.create_dataset(cfg)
+def test_greedy_answer_is_deterministic(llm):
+    a = generation.generate_greedy(llm, "Hello?")
+    torch.manual_seed(123)
+    b = generation.generate_greedy(llm, "Hello?")
+    assert a[1] == b[1]
+
+
+# ----- score stage -----
+
+
+def test_score_all_metrics(llm, tmp_path):
+    gen_path, out = tmp_path / "gen.jsonl", tmp_path / "out.jsonl"
+    generate(llm, gen_path, num_samples=2)
+    gens = read_records(str(gen_path), GenerationRecord)
+    scoring.score_generations(gens, get_metrics(), str(out), llm_wrapper=llm, entailment_model=FakeEntailment())
+
+    rows = read(out)
+    assert len(rows) == 2
+    for i, row in enumerate(rows):
+        rec = Record.from_json(json.dumps(row))
+        assert rec.schema_version == SCHEMA_VERSION and rec.sample_index == i
+        assert rec.generation_run_id == gens[i].run_id
+        assert rec.response == gens[i].response and rec.sampled_responses == gens[i].sampled_responses
+        assert len(rec.semantic_ids) == 2
+        assert list(rec.metrics) == [m.name for m in get_metrics()]
+        assert all(math.isfinite(v) for v in rec.metrics.values())
+
+
+def test_score_without_model_runs_text_and_sampling_metrics(llm, tmp_path):
+    gen_path, out = tmp_path / "gen.jsonl", tmp_path / "out.jsonl"
+    generate(llm, gen_path, num_samples=1)
+    gens = read_records(str(gen_path), GenerationRecord)
+    scoring.score_generations(gens, get_metrics(), str(out), llm_wrapper=None, entailment_model=FakeEntailment())
+    assert set(read(out)[0]["metrics"]) == {
+        "length_norm_entropy", "ln_norm_unique_ngrams", "ngram_overlap", "avg_length",
+        "semantic_entropy", "cluster_entropy",
+    }
+
+
+def test_score_rejects_wrong_model(llm, tmp_path):
+    gen_path = tmp_path / "gen.jsonl"
+    generate(llm, gen_path, num_samples=1)
+    gens = read_records(str(gen_path), GenerationRecord)
+    gens[0].model = "other/model"
+    with pytest.raises(ValueError, match="loaded model"):
+        scoring.score_generations(gens, get_metrics(), str(tmp_path / "out.jsonl"), llm_wrapper=llm)
+
+
+# ----- CLI stages -----
+
+
+def test_stage_all(tmp_path, use_tiny_model):
+    cfg = config(tmp_path)
+    pl.create_dataset(cfg, "all")
+
+    runs, gens, rows = read(cfg.runs_file), read(cfg.generations_file), read(cfg.output)
+    assert len(runs) == 1 and runs[0]["stage"] == "all"
+    assert len(gens) == len(rows) == 2
+    assert {r["run_id"] for r in rows} == {g["run_id"] for g in gens} == {runs[0]["run_id"]}
+    assert use_tiny_model == [TINY_MODEL]  # model loaded once for both stages
+
+
+def test_stage_generate_then_score(tmp_path, use_tiny_model):
+    cfg = config(tmp_path)
+    pl.create_dataset(cfg, "generate")
+    assert not (tmp_path / "out" / "data.jsonl").exists()
+    pl.create_dataset(cfg, "score")
 
     runs = read(cfg.runs_file)
+    assert [r["stage"] for r in runs] == ["generate", "score"]
     rows = read(cfg.output)
-    assert len(runs) == 1 and runs[0]["config"]["num_samples"] == 2
-    assert len(rows) == 2 and {r["run_id"] for r in rows} == {runs[0]["run_id"]}
+    assert len(rows) == 2
+    assert {r["generation_run_id"] for r in rows} == {runs[0]["run_id"]}
+    assert {r["run_id"] for r in rows} == {runs[1]["run_id"]}
 
 
-def test_metric_selection_skips_unneeded_work(llm, tmp_path, monkeypatch):
-    def no_forward(*args, **kwargs):
-        raise AssertionError("forward pass should not run")
+def test_score_stage_skips_model_when_not_needed(tmp_path, use_tiny_model):
+    cfg = config(tmp_path)
+    pl.create_dataset(cfg, "generate")
+    use_tiny_model.clear()
 
-    monkeypatch.setattr(pl, "run_forward", no_forward)
-    out = tmp_path / "out.jsonl"
-    pl.compute_scores(
-        llm, "svamp", None, num_generations=0, num_samples=1, save_file=str(out),
-        metrics=["ngram_overlap", "avg_length"],
-    )
-    row = read(out)[0]
-    assert set(row["metrics"]) == {"ngram_overlap", "avg_length"}
-    assert "semantic_ids" not in row
+    pl.create_dataset(config(tmp_path, metrics=["ngram_overlap", "cluster_entropy"]), "score")
+    assert use_tiny_model == []  # no LLM loaded
+    assert all(set(r["metrics"]) == {"ngram_overlap", "cluster_entropy"} for r in read(cfg.output))
 
 
-def test_greedy_answer_is_deterministic(llm):
-    a = pl.generate_greedy(llm, "Hello?")
-    torch.manual_seed(123)
-    b = pl.generate_greedy(llm, "Hello?")
-    assert torch.equal(a.sequence, b.sequence)
+def test_new_metric_on_existing_generations(tmp_path, use_tiny_model):
+    """Re-scoring into a new file reuses the saved answers instead of generating again."""
+    cfg = config(tmp_path, metrics=["avg_length"])
+    pl.create_dataset(cfg, "all")
+    gens_before = read(cfg.generations_file)
+
+    rescored = config(tmp_path, metrics=["perplexity"], generations=cfg.generations_file,
+                      output=str(tmp_path / "rescored.jsonl"))
+    pl.create_dataset(rescored, "score")
+    assert read(cfg.generations_file) == gens_before
+    assert [list(r["metrics"]) for r in read(rescored.output)] == [["perplexity"]] * 2
+
+
+def test_score_stage_without_generations_fails(tmp_path):
+    with pytest.raises(FileNotFoundError, match="generate stage"):
+        pl.create_dataset(config(tmp_path), "score")

@@ -18,6 +18,7 @@ from halle.scores import (
     perplexity,
     predictive_entropy_rao,
     probability_margin,
+    step_max_logprobs,
     window_logit_entropy,
 )
 
@@ -99,6 +100,12 @@ def test_length_normalized_entropy():
     assert get_lenghthNormalized_entropy(uniform_steps, [4]) == pytest.approx(math.log(V), rel=1e-4)
     # Steps beyond num_tokens are ignored.
     assert get_lenghthNormalized_entropy(uniform_steps, [2]) == pytest.approx(math.log(V), rel=1e-4)
+
+
+def test_step_max_logprobs_matches_length_normalized_entropy():
+    torch.manual_seed(0)
+    steps = [torch.randn(1, V) for _ in range(5)]
+    assert -np.mean(step_max_logprobs(steps)) == pytest.approx(get_lenghthNormalized_entropy(steps, [5]), rel=1e-12)
 
 
 # ----- internal scores -----

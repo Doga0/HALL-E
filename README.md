@@ -24,11 +24,38 @@ Run from the repository root. Settings come from a YAML config; command-line fla
 python -m halle.pipeline --config configs/default.yaml
 
 # Override some settings
-python -m halle.pipeline --config configs/default.yaml     --models Qwen/Qwen3-4B-Instruct-2507 --datasets svamp --num-samples 200     --output dataset/qwen_svamp.jsonl
+python -m halle.pipeline --config configs/default.yaml --models Qwen/Qwen3-4B-Instruct-2507 --datasets svamp --num-samples 200 --output dataset/qwen_svamp.jsonl
 
 # Check the resolved settings without running
 python -m halle.pipeline --config configs/default.yaml --seed 1 --print-config
 ```
+
+### Stages
+
+The pipeline has two stages; `--stage` picks which to run (default `all`):
+
+| Stage | Reads | Writes | Needs the LLM |
+| --- | --- | --- | --- |
+| `generate` | dataset | answers: `<output>.generations.jsonl` | yes (expensive part) |
+| `score` | answers | features: `<output>` | only for metrics that need it (see `--list-metrics`) |
+| `all` | dataset | both; each model is loaded once for both stages | yes |
+
+Because the answers are saved, a new metric can be computed later without generating again:
+
+```bash
+# Generate once (GPU)
+python -m halle.pipeline --config configs/default.yaml --stage generate
+
+# Score later, as often as needed, e.g. only new metrics into a new file
+python -m halle.pipeline --config configs/default.yaml --stage score --metrics my_new_metric --generations dataset/hallucination_dataset.generations.jsonl --output dataset/new_metric.jsonl
+```
+
+Metrics that only need the text or the sampled answers (`length_norm_entropy`, n-gram scores, `avg_length`,
+`semantic_entropy`, `cluster_entropy`) run without loading the LLM, e.g. on a CPU-only machine. Metrics that
+need logits, hidden states or attentions re-run one forward pass over the saved token ids, which is much
+cheaper than generating.
+
+### Settings
 
 | Config key / flag | Default | Description |
 | --- | --- | --- |
@@ -41,8 +68,11 @@ python -m halle.pipeline --config configs/default.yaml --seed 1 --print-config
 | `quantization` / `--quantization` | `null` | `4bit` or `8bit` (needs `bitsandbytes`) |
 | `metrics` / `--metrics` | all | Metrics to compute (`--list-metrics`) |
 | `seed` / `--seed` | `0` | Question *i* is generated with seed `seed + i` |
-| `output` / `--output` | `dataset/hallucination_dataset.jsonl` | Output file (appended to) |
-| `resume` / `--no-resume` | `true` | Skip questions already in the output file for the same model + dataset |
+| `output` / `--output` | `dataset/hallucination_dataset.jsonl` | Features file (appended to) |
+| `generations` / `--generations` | `<output>.generations.jsonl` | Answers file (appended to) |
+| `resume` / `--no-resume` | `true` | Skip questions already in the target file for the same model + dataset |
+
+`models`, `datasets` and `num_samples` also select which saved answers the `score` stage reads.
 
 Because every question has its own seed, a run that is stopped and resumed produces the same records as an
 uninterrupted run (on the same hardware and library versions).
@@ -50,16 +80,23 @@ uninterrupted run (on the same hardware and library versions).
 ### Run log
 
 Each run appends an entry to `<output>.runs.jsonl` (e.g. `dataset/hallucination_dataset.runs.jsonl`) with the
-full resolved config, the git commit and library versions. Every record carries the `run_id` of the run that
-produced it, so data from runs with different settings in the same file can always be told apart.
+stage, the full resolved config, the git commit and library versions. Every record carries the `run_id` of the
+run that produced it (features also carry the `generation_run_id` of their answers), so data from runs with
+different settings in the same file can always be told apart.
 
 ## Output format
 
-One JSON object per line, defined by `halle.schema.Record`:
+Both files have one JSON object per line, defined in `halle/schema.py`.
+
+**Answers** (`GenerationRecord`): `run_id`, `model`, `dataset`, `sample_index`, `question`, `ground_truth`,
+`response` (greedy answer), `sequence` / `input_len` (token ids of prompt + answer), `step_max_logprobs`,
+`sampled_responses`, `sampled_log_likelihoods`.
+
+**Features** (`Record`):
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "run_id": "20261207T201500Z-3fa2c1",
   "model": "Qwen/Qwen3-4B-Instruct-2507",
   "dataset": "svamp",
@@ -74,12 +111,14 @@ One JSON object per line, defined by `halle.schema.Record`:
     "semantic_entropy": 0.5, "cluster_entropy": 0.5
   },
   "sampled_responses": ["...", "..."],
-  "semantic_ids": [0, 0, 1, 0, 0]
+  "semantic_ids": [0, 0, 1, 0, 0],
+  "generation_run_id": "20261207T201500Z-3fa2c1"
 }
 ```
 
-Read records with `Record.from_json(line)`; it rejects other schema versions. Files written before
-versioning (no `schema_version`) are not resumed into and should be kept separate.
+Read them with `read_records(path, Record)` / `read_records(path, GenerationRecord)`; other schema versions are
+rejected. Files written before versioning (no `schema_version`) or with schema version 1 are not resumed into
+and should be kept separate.
 
 ## Metrics
 
@@ -103,9 +142,11 @@ ground truth); label the `response` against `ground_truth` in a separate step.
 
 ```
 halle/
-  pipeline.py            # CLI + generation loop (generate -> forward pass -> sample -> metrics -> JSONL)
+  pipeline.py            # CLI; runs the stages for every model in the config
+  generation.py          # generate stage: question -> GenerationRecord
+  scoring.py             # score stage: GenerationRecord -> metrics -> Record
   config.py              # RunConfig (YAML + flags), run log
-  schema.py              # output Record + SCHEMA_VERSION
+  schema.py              # GenerationRecord, Record and their schema versions
   data/datasets.py       # dataset registry (@register_dataset)
   models/                # LLM wrapper (hf_models.py) and NLI model for semantic clustering
   scores/
@@ -150,11 +191,12 @@ def _max_token_prob(ctx):
 
 | Requirement | Gives the metric |
 | --- | --- |
-| `ANSWER` | non-empty greedy answer: `answer`, `answer_token_ids`, `gen_scores` |
-| `FORWARD` | `logits`, `hidden_states[layer_num]`, `attentions[layer_num]` (implies `ANSWER`) |
+| `ANSWER` | non-empty greedy answer: `answer`, `answer_token_ids`, `step_max_logprobs` |
+| `MODEL` | the LLM: `model`, `tokenizer`, `device` (makes the score stage load the model) |
+| `FORWARD` | `logits`, `hidden_states[layer_num]`, `attentions[layer_num]` (implies `ANSWER`, `MODEL`) |
 | `SAMPLES` | `sampled_responses`, `sampled_log_likelihoods`, `semantic_ids` |
 
-`ctx.model`, `ctx.tokenizer` and `ctx.device` are always available. Add a unit test in `tests/test_scores.py`.
+Metrics without `MODEL` / `FORWARD` run without loading the LLM. Add a unit test in `tests/test_scores.py`.
 
 ## Tests
 

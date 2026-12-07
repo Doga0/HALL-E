@@ -11,5 +11,6 @@ layer: 15               # layer used by svd_score / attn_eig
 quantization: null      # null, 4bit or 8bit
 metrics: null           # null = all; see `python -m halle.pipeline --list-metrics`
 seed: 0
-output: dataset/hallucination_dataset.jsonl
+output: dataset/hallucination_dataset.jsonl   # features (score stage)
+generations: null       # answers (generate stage); null = <output>.generations.jsonl
 resume: true

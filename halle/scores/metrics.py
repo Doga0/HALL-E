@@ -7,13 +7,12 @@ import numpy as np
 
 from halle.scores.internal_scores import get_attn_eig_prod, get_svd_eval
 from halle.scores.logit_scores import (
-    get_lenghthNormalized_entropy,
     logit_entropy,
     perplexity,
     probability_margin,
     window_logit_entropy,
 )
-from halle.scores.registry import ANSWER, FORWARD, SAMPLES, register_metric
+from halle.scores.registry import ANSWER, FORWARD, MODEL, SAMPLES, register_metric
 from halle.scores.self_eval import calculate_p_true
 from halle.scores.semantic_entropy import cluster_assignment_entropy, logsumexp_by_id, predictive_entropy_rao
 from halle.scores.text_scores import get_internal_ngram_overlap, get_length_normalized_unique_ngrams
@@ -48,7 +47,7 @@ def _prob_margin(ctx):
 @register_metric("length_norm_entropy", requires={ANSWER})
 def _length_norm_entropy(ctx):
     """Negative mean log max-probability of the generation steps."""
-    return get_lenghthNormalized_entropy(ctx.gen_scores, [ctx.n_answer_tokens])
+    return -float(np.mean(ctx.step_max_logprobs[:ctx.n_answer_tokens]))
 
 
 # ----- surface statistics -----
@@ -84,7 +83,7 @@ def _attn_eig(ctx):
 # ----- self-evaluation -----
 
 
-@register_metric("p_true", requires={ANSWER})
+@register_metric("p_true", requires={ANSWER, MODEL})
 def _p_true(ctx):
     """Model's own probability that its answer is true."""
     return calculate_p_true(ctx.model, ctx.tokenizer, ctx.question, ctx.answer, ctx.device)
